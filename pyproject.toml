@@ -1,0 +1,15 @@
+[project]
+name = "flymetothedeal"
+version = "0.1.0"
+description = "한일 편도 항공권 가격 수집기 (Step 1: 수집기만)"
+requires-python = ">=3.12"
+dependencies = [
+    # 핀 고정. fli_patch.py가 이 버전의 내부 구조에 의존한다.
+    "flights==0.9.0",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
