@@ -157,3 +157,70 @@ def test_null_price_path_with_real_response(tmp_path):
         nulls = [r for r in res.rows if r["price"] is None]
         assert nulls
         assert all(r["dep_date"] for r in nulls)
+
+
+def test_fetch_pair_success_path_with_real_response(monkeypatch, tmp_path):
+    """fetch_pair 전체 경로를 실제 응답 본문으로 태운다.
+
+    세션만 fixture 본문을 돌려주도록 바꾼다. 응답 자체는 Google에서
+    받아 저장한 진짜 바이트다 (목 데이터 아님).
+    """
+    body = ONEWAY_CAL.read_text()
+
+    class FakeResponse:
+        status_code = 200
+        text = body
+
+    class FakeSession:
+        def post(self, url, **kw):
+            FakeSession.url = url
+            FakeSession.data = kw.get("data")
+            return FakeResponse()
+
+    monkeypatch.setattr(collect, "_get_session", lambda: FakeSession())
+    res = collect.fetch_pair("ICN", "FUK", tmp_path)
+
+    assert res.status == "OK"
+    assert res.n_rows == 60
+    assert res.n_priced == 60
+    assert res.n_dropped_airport == 0
+    assert res.http_status == 200
+    assert res.wire_origin == "ICN" and res.wire_dest == "FUK"
+
+    # 원본이 저장됐다
+    saved = Path(res.raw_path)
+    assert saved.exists() and saved.read_text() == body
+    assert res.raw_bytes == len(body)
+
+    # 로케일이 URL에 박혔다
+    assert "curr=KRW" in FakeSession.url and "gl=KR" in FakeSession.url
+
+    # 저장될 행의 모양
+    r = res.rows[0]
+    assert r["origin"] == "ICN" and r["dest"] == "FUK"
+    assert r["currency"] == "KRW" and r["pos_country"] == "KR"
+    assert r["trip_type"] == "ONE_WAY"
+    assert r["dep_date"] == "2026-09-07"          # 응답값
+    assert {x["dep_date"] for x in res.rows} == {d for d, _, _ in
+                                                 collect.parse_calendar(_payload(ONEWAY_CAL))}
+
+
+def test_fetch_pair_429_raises_and_saves_raw(monkeypatch, tmp_path):
+    """429는 RateLimited로 올라오고 본문은 그대로 저장된다."""
+    class FakeResponse:
+        status_code = 429
+        text = "<html>rate limited</html>"
+
+    class FakeSession:
+        def post(self, url, **kw):
+            return FakeResponse()
+
+    monkeypatch.setattr(collect, "_get_session", lambda: FakeSession())
+    with pytest.raises(collect.RateLimited) as ei:
+        collect.fetch_pair("ICN", "FUK", tmp_path)
+
+    res = ei.value.res
+    assert res is not None
+    assert res.http_status == 429
+    assert res.wire_origin == "ICN"
+    assert Path(res.raw_path).read_text() == "<html>rate limited</html>"
