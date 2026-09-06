@@ -351,9 +351,23 @@ def _partial_fields(exc: CollectError) -> dict:
     }
 
 
+def rotate_pairs(pairs: list[tuple[str, str]], day: date) -> list[tuple[str, str]]:
+    """날짜에 따라 시작 위치를 돌린다.
+
+    연속 429로 run이 중간에 끊기면 항상 뒤쪽 쌍만 굶는다. 매일 시작점을
+    옮기면 굶는 쌍이 순환하므로 특정 노선만 영구히 비는 일이 없다.
+    날짜 기준이라 같은 날 재실행하면 순서가 같다(재현 가능).
+    """
+    if not pairs:
+        return []
+    return pairs[day.toordinal() % len(pairs):] + pairs[: day.toordinal() % len(pairs)]
+
+
 def run(db_path: Path, pairs=None, spacing: float = REQUEST_SPACING_S,
-        limit: int | None = None) -> dict:
+        limit: int | None = None, rotate: bool = True) -> dict:
     pairs = list(pairs or PAIRS)
+    if rotate:
+        pairs = rotate_pairs(pairs, datetime.now(UTC).date())
     if limit:
         pairs = pairs[:limit]
 

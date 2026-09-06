@@ -184,3 +184,27 @@ def test_null_price_stored_as_null(tmp_path):
     got = conn.execute("SELECT price FROM price_obs ORDER BY obs_id").fetchall()
     assert [g[0] for g in got][1] is None
     assert conn.execute("SELECT COUNT(*) FROM price_obs WHERE price IS NULL").fetchone()[0] == 1
+
+
+def test_rotate_pairs_cycles_starvation():
+    """429로 끊길 때 굶는 쌍이 날마다 바뀐다."""
+    from datetime import date
+
+    pairs = [("A", str(i)) for i in range(5)]
+    r1 = collect.rotate_pairs(pairs, date(2026, 9, 6))
+    r2 = collect.rotate_pairs(pairs, date(2026, 9, 7))
+    assert sorted(r1) == sorted(pairs), "쌍이 유실되면 안 된다"
+    assert len(r1) == len(pairs)
+    assert r1 != r2, "날마다 시작점이 달라야 한다"
+    # 같은 날은 재현 가능
+    assert collect.rotate_pairs(pairs, date(2026, 9, 6)) == r1
+    # 5일이면 모든 시작점을 순회한다
+    starts = {collect.rotate_pairs(pairs, date(2026, 9, 6 + d))[0] for d in range(5)}
+    assert len(starts) == 5
+
+
+def test_run_rotate_can_be_disabled(monkeypatch, tmp_path):
+    monkeypatch.setattr(db, "ROOT", tmp_path)
+    _stub(monkeypatch, {("ICN", "FUK"): _ok_result("ICN", "FUK")})
+    s = collect.run(tmp_path / "t.db", pairs=[("ICN", "FUK")], spacing=0, rotate=False)
+    assert s["ok"] == 1
