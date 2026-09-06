@@ -72,7 +72,15 @@ MAX_CONSECUTIVE_429 = 3
 
 
 class CollectError(RuntimeError):
-    """수집기 자체의 실패. fail-closed 대상."""
+    """수집기 자체의 실패. fail-closed 대상.
+
+    ``res``에 부분 CaptureResult를 실어 보낸다. 실패해도 capture에
+    wire_origin/http_status/raw_path를 남겨야 원인 추적이 가능하다.
+    """
+
+    def __init__(self, message: str, res: "CaptureResult | None" = None):
+        super().__init__(message)
+        self.res = res
 
 
 class WireMismatchError(CollectError):
@@ -85,6 +93,14 @@ class ParseFailure(CollectError):
 
 class RateLimited(CollectError):
     """Google이 429로 막았다."""
+
+
+class TransportError(CollectError):
+    """네트워크/전송 실패. HTTP 응답 자체를 못 받았다."""
+
+
+class HttpError(CollectError):
+    """200도 429도 아닌 HTTP 상태."""
 
 
 @dataclass
@@ -206,6 +222,28 @@ def parse_calendar(payload) -> list[tuple[str, float | None, str | None]]:
     return out
 
 
+_session = None
+
+
+def _get_session():
+    """자체 curl_cffi 세션.
+
+    fli의 ``Client.post``를 쓰지 않는 이유: 내부에서 ``raise_for_status()``를
+    호출해 응답 객체를 삼키고, tenacity가 3회 재시도한다. 그러면
+    (a) 429 본문을 저장할 수 없고 (b) 429일 때 요청을 3배로 낭비한다.
+    상태 코드를 직접 보고 판단해야 한다.
+    """
+    global _session
+    if _session is None:
+        from curl_cffi import requests as _cr
+
+        _session = _cr.Session()
+        _session.headers.update(
+            {"content-type": "application/x-www-form-urlencoded;charset=UTF-8"}
+        )
+    return _session
+
+
 def fetch_pair(origin: str, dest: str, raw_dir: Path, today: date | None = None) -> CaptureResult:
     """한 쌍에 대해 캘린더 1회 호출. fli 호출은 여기서만 일어난다."""
     today = today or datetime.now(UTC).date()
@@ -222,41 +260,47 @@ def fetch_pair(origin: str, dest: str, raw_dir: Path, today: date | None = None)
     if wire_o != origin or wire_d != dest:
         raise WireMismatchError(
             f"요청 {origin}->{dest} 인데 와이어는 {wire_o}->{wire_d} "
-            "(Airport alias 치환. fli_patch 회귀를 의심해라)"
+            "(Airport alias 치환. fli_patch 회귀를 의심해라)",
+            res,
         )
 
     url = with_locale_params(SearchDates.BASE_URL, CURRENCY, POS_LANGUAGE, POS_COUNTRY)
-    client = SearchDates().client
+    body_data = f"f.req={filters.encode()}"
 
     with _DroppedAirportCounter() as counter:
-        response = client.post(
-            url=url,
-            data=f"f.req={filters.encode()}",
-            impersonate="chrome",
-            allow_redirects=True,
-        )
+        try:
+            response = _get_session().post(
+                url, data=body_data, impersonate="chrome", allow_redirects=True, timeout=60
+            )
+        except Exception as e:  # noqa: BLE001 — 전송 실패
+            raise TransportError(f"{origin}->{dest}: {type(e).__name__}: {e}", res) from e
+
         res.http_status = response.status_code
         body = response.text
         res.raw_bytes = len(body)
 
-        # 원본 응답 전량 저장. 성공/실패 무관.
+        # 원본 응답 전량 저장. 성공/실패 무관 — 429 본문도 남긴다.
         raw_dir.mkdir(parents=True, exist_ok=True)
         raw_file = raw_dir / f"{origin}-{dest}_{response.status_code}.txt"
         raw_file.write_text(body)
         res.raw_path = str(raw_file)
 
         if response.status_code == 429:
-            raise RateLimited(f"{origin}->{dest}: HTTP 429")
+            raise RateLimited(f"{origin}->{dest}: HTTP 429", res)
+        if response.status_code != 200:
+            raise HttpError(f"{origin}->{dest}: HTTP {response.status_code}", res)
 
         payload = parse_first_wrb_payload(body)
         if payload is None:
-            raise ParseFailure(f"{origin}->{dest}: wrb.fr 페이로드를 못 읽었다")
+            raise ParseFailure(f"{origin}->{dest}: wrb.fr 페이로드를 못 읽었다", res)
 
         parsed = parse_calendar(payload)
         res.n_dropped_airport = counter.dropped
 
     if parsed and res.n_dropped_airport and not any(p is not None for _, p, _ in parsed):
-        raise ParseFailure(f"{origin}->{dest}: 전 행이 드롭됐다 (dropped={res.n_dropped_airport})")
+        raise ParseFailure(
+            f"{origin}->{dest}: 전 행이 드롭됐다 (dropped={res.n_dropped_airport})", res
+        )
 
     observed_at = db.utc_now()
     res.rows = [
@@ -283,6 +327,28 @@ def fetch_pair(origin: str, dest: str, raw_dir: Path, today: date | None = None)
 # ---------------------------------------------------------------------------
 # 실행
 # ---------------------------------------------------------------------------
+
+
+def _partial_fields(exc: CollectError) -> dict:
+    """실패한 capture에도 남길 수 있는 정보를 뽑는다.
+
+    wire_origin / http_status / raw_path가 없으면 나중에 원인을 못 캔다.
+    """
+    res = getattr(exc, "res", None)
+    if res is None:
+        return {}
+    return {
+        k: v
+        for k, v in {
+            "wire_origin": res.wire_origin,
+            "wire_dest": res.wire_dest,
+            "http_status": res.http_status,
+            "raw_path": res.raw_path,
+            "raw_bytes": res.raw_bytes,
+            "n_dropped_airport": res.n_dropped_airport,
+        }.items()
+        if v is not None
+    }
 
 
 def run(db_path: Path, pairs=None, spacing: float = REQUEST_SPACING_S,
@@ -319,7 +385,8 @@ def run(db_path: Path, pairs=None, spacing: float = REQUEST_SPACING_S,
                 res = fetch_pair(origin, dest, raw_dir, today=today)
             except RateLimited as e:
                 consecutive_429 += 1
-                db.close_capture(conn, capture_id, "ERROR", error=str(e), http_status=429)
+                db.close_capture(conn, capture_id, "ERROR", error=str(e),
+                                 **_partial_fields(e))
                 summary["error"] += 1
                 log.error("%s (연속 %d/%d)", e, consecutive_429, MAX_CONSECUTIVE_429)
                 if consecutive_429 >= MAX_CONSECUTIVE_429:
@@ -327,11 +394,21 @@ def run(db_path: Path, pairs=None, spacing: float = REQUEST_SPACING_S,
                     break
                 time.sleep(spacing * 4)
                 continue
-            except CollectError as e:
-                # 파싱 실패 / wire 불일치 = fail-closed. capture를 남기고 죽는다.
-                db.close_capture(conn, capture_id, "ERROR", error=str(e))
+            except (WireMismatchError, ParseFailure) as e:
+                # fail-closed. capture를 남기고 죽는다.
+                db.close_capture(conn, capture_id, "ERROR", error=str(e),
+                                 **_partial_fields(e))
                 raise
-            except Exception as e:  # noqa: BLE001 — 네트워크 등
+            except (TransportError, HttpError) as e:
+                # 일시적 실패로 본다. 그 쌍만 건너뛴다.
+                consecutive_429 = 0
+                db.close_capture(conn, capture_id, "ERROR", error=str(e),
+                                 **_partial_fields(e))
+                summary["error"] += 1
+                log.error("%s->%s 실패: %s", origin, dest, e)
+                time.sleep(spacing)
+                continue
+            except Exception as e:  # noqa: BLE001 — 예상 못 한 실패
                 consecutive_429 = 0
                 db.close_capture(conn, capture_id, "ERROR", error=f"{type(e).__name__}: {e}")
                 summary["error"] += 1
