@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=항공권 가격 조회 서버
+Comment=flymetothedeal 가격 조회 웹 서버를 실행합니다
+Exec=/home/baesangik/Desktop/flymetothedeal/bin/web
+Path=/home/baesangik/Desktop/flymetothedeal
+Terminal=true
+Icon=network-server
+Categories=Network;
+StartupNotify=true
