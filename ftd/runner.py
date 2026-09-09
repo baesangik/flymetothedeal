@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 import time
+from collections import defaultdict
 from dataclasses import dataclass, field
 
 from ftd import db
@@ -63,6 +64,24 @@ def _commit_rows(conn: sqlite3.Connection, capture_id: str, observed_at: str,
     return n
 
 
+def _insert_route_snapshots(conn: sqlite3.Connection, capture_id: str,
+                            observed_at: str, rows: list) -> None:
+    """한 capture에 여러 실제 방향이 있으면 방향별 snapshot을 남긴다.
+
+    진에어는 왕복 두 방향을 HTTP 응답 두 개로 주지만 제주항공은 한 응답에
+    RT_OUT/RT_IN 행을 함께 준다. raw_capture는 HTTP 요청 1회당 1행으로 유지하고,
+    route_snapshot만 행의 실제 origin/destination으로 묶는다.
+    """
+    groups = defaultdict(list)
+    for row in rows:
+        groups[(row.origin, row.destination)].append(row)
+    for (origin, destination), route_rows in sorted(groups.items()):
+        db.insert_route_snapshot(
+            conn, capture_id, observed_at, route_rows[0].carrier,
+            origin, destination, route_rows,
+        )
+
+
 def collect_route(conn: sqlite3.Connection, adapter: CarrierAdapter, run_id: str,
                   origin: str, destination: str, trip_type: str, pos: str) -> RouteResult:
     """노선 1개를 수집한다.
@@ -74,6 +93,9 @@ def collect_route(conn: sqlite3.Connection, adapter: CarrierAdapter, run_id: str
     (어댑터가 ParseError로 던진다).
     """
     res = RouteResult(Route(adapter.carrier, origin, destination), trip_type, pos)
+    had_no_body = False
+    had_no_service = False
+    had_rows = False
 
     for cap in adapter.fetch(origin, destination, trip_type, pos):
         # 1) raw 먼저 커밋. 파싱이 터져도 여기까지는 남는다.
@@ -81,7 +103,7 @@ def collect_route(conn: sqlite3.Connection, adapter: CarrierAdapter, run_id: str
         res.capture_ids.append(capture_id)
 
         if cap.body is None:
-            res.status = "NO_BODY"
+            had_no_body = True
             res.error = cap.transport_error or f"HTTP {cap.http_status}"
             log.error("%s %s->%s: 본문 없음 (%s)", adapter.carrier, origin, destination, res.error)
             continue
@@ -90,7 +112,7 @@ def collect_route(conn: sqlite3.Connection, adapter: CarrierAdapter, run_id: str
         try:
             rows = adapter.parse(cap)
         except NoServiceError as e:
-            res.status = "NO_SERVICE"
+            had_no_service = True
             res.error = str(e)
             db.insert_route_snapshot(conn, capture_id, cap.captured_at,
                                      adapter.carrier, cap.req_origin,
@@ -100,11 +122,21 @@ def collect_route(conn: sqlite3.Connection, adapter: CarrierAdapter, run_id: str
             continue
 
         # 3) 행 커밋.
+        had_rows = True
         res.n_rows += _commit_rows(conn, capture_id, cap.captured_at, adapter, rows)
         res.n_priced += sum(1 for r in rows if r.amount is not None)
-        db.insert_route_snapshot(conn, capture_id, cap.captured_at,
-                                 adapter.carrier, cap.req_origin,
-                                 cap.req_destination, rows)
+        _insert_route_snapshots(conn, capture_id, cap.captured_at, rows)
+
+    # 한 노선이 여러 월 capture로 구성될 수 있다. 일부 월만 미운항이어도 다른
+    # 월에 행이 있으면 노선 전체는 OK다. 반면 본문 없는 월이 하나라도 있으면
+    # 기간이 불완전하므로 NO_BODY를 우선한다.
+    if had_no_body:
+        res.status = "NO_BODY"
+    elif had_rows:
+        res.status = "OK"
+        res.error = None
+    elif had_no_service:
+        res.status = "NO_SERVICE"
 
     return res
 

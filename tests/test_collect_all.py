@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from ftd import collect_all
+from ftd.jejuair_adapter import JejuAirAdapter
 from ftd.jinair_adapter import JinAirAdapter
 
 
 def test_registry_contains_current_jinair_adapter():
     assert collect_all.ADAPTERS == (
         collect_all.AdapterSpec("진에어", JinAirAdapter, "RT", "KOR"),
+        collect_all.AdapterSpec("제주항공", JejuAirAdapter, "RT", "KOR"),
     )
 
 

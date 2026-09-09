@@ -10,6 +10,7 @@ from typing import Callable
 
 from ftd import db, runner
 from ftd.adapter import CarrierAdapter
+from ftd.jejuair_adapter import JejuAirAdapter
 from ftd.jinair_adapter import JinAirAdapter
 
 log = logging.getLogger("ftd.collect_all")
@@ -28,6 +29,7 @@ class AdapterSpec:
 # 새 항공사 어댑터가 생기면 이 목록에 실행 설정 한 줄만 추가한다.
 ADAPTERS = (
     AdapterSpec("진에어", JinAirAdapter, "RT", "KOR"),
+    AdapterSpec("제주항공", JejuAirAdapter, "RT", "KOR"),
 )
 
 

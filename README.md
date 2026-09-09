@@ -1,7 +1,7 @@
 # flymetothedeal — Step 1 수집기
 
 한일 항공권 가격을 매일 수집해서 쌓는다. 다구간 최저가 동선(Step 2)은 아직
-만들지 않는다. 수집은 항공사 사이트에서 직접 한다(첫 대상: 진에어).
+만들지 않는다. 수집은 항공사 사이트에서 직접 한다(현재 진에어/제주항공).
 
 ## 3층 구조
 
@@ -23,6 +23,7 @@
 | `ftd/db.py` | SQLite 접근. flock 단일 writer, 원본 gzip 저장/복원 |
 | `ftd/adapter.py` | 어댑터 경계. `Route` / `RawCapture` / `PriceObs` / `CarrierAdapter` |
 | `ftd/jinair_adapter.py` | 정상 Playwright Chrome 세션, 한국발 일본 왕복 노선 발견/달력 수집 |
+| `ftd/jejuair_adapter.py` | 정상 Chrome 페이지 fetch, 제주항공 한국발 일본 왕복 노선/두 달 단위 달력 |
 | `ftd/runner.py` | 수집 러너와 재파싱, 미운항 카나리아 |
 | `ftd/collect_all.py` | 등록된 모든 항공사 어댑터를 순차 실행하는 진입점 |
 | `ftd/web.py` / `ftd/web.html` | 저장된 최신 가격을 읽기 전용으로 조회하는 FastAPI/API 화면 |
@@ -89,6 +90,39 @@ trip_type, point_of_sale, currency, price_kind
 약 180일의 출국일×귀국일 조합을 미리 만들지도 않는다. 방향별 배열 두 개만
 저장하므로 노선당 저장량은 제곱이 아니라 날짜 수에 비례하고, 실제 조합은
 필요할 때 `오는 날 > 가는 날` 조건으로 만들 수 있다.
+
+## 제주항공 왕복 어댑터
+
+`JejuAirAdapter`도 한국 POS/KRW의 한국→일본 왕복 달력을 수집한다. 기본값은
+화면 표시 시스템 Chrome과 `data/jejuair-browser/` 지속 프로필이다. 제주항공은
+Playwright의 별도 API request context에서 달력 POST를 보내면 403을 반환하지만,
+정상 Chrome 페이지 안의 `fetch`는 200을 반환하므로 브라우저 밖 우회 경로를
+두지 않는다.
+
+노선은 예약 화면의 공식 응답을 사용한다.
+
+```text
+selectDepartureStations.json                 1회
+selectArrivalStations.json?originAirport=... 한국 출발 공항별 1회
+```
+
+응답에 나오는 `SEL` 같은 광역 코드는 같은 `cityCode`의 실제 공항이 따로 있는지로
+판별해 제외한다. 각 출발 공항의 실제 일본 도착지만 Route로 만든다. 2026-09-09
+라이브 카나리아에서는 CJU/GMP/ICN/PUS 출발 38개 일본 노선을 확인했다.
+
+달력 POST 한 번에는 O→D와 D→O가 함께 들어간다. 응답도 두 방향 행이 섞여
+있으므로 각 행의 origin/destination으로 `RT_OUT`/`RT_IN`을 가른다. 표시 총액은
+`fareAmount + taxesAndFeesAmount`이고, `lowestFareAmount`가 없으면서
+`noFlights=false`면 마감, `noFlights=true`면 명시적 미운항이다.
+
+응답 하나가 요청 월과 다음 월을 함께 주므로 180일 수집은 시작 월을 두 달씩
+옮긴다. 2026-09-09 기준 9월/11월/1월/3월 시작 4회면 충분하다. 응답에 이전 달
+말일이 하나 붙는 실측 사례가 있어 각 capture의 요청 날짜 범위로 잘라낸다.
+
+왕복 방향별 가격의 다구간 재사용도 실제 화면에서 확인했다. 같은 날짜/항공편의
+부산→오사카 117,300원과 오사카→인천 355,200원이 왕복 구성가격과 다구간
+구간가격에서 각각 같았고, 다구간 총액도 합계 472,500원이었다. 달력가는 후보
+간선으로 보존하되 실제 구매가는 availability로 다시 확인한다.
 
 ## amount는 정수
 
