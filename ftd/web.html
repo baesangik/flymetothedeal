@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fly me to the deal — 가격 조회</title>
+</head>
+<body>
+  <header>
+    <h1>항공권 가격 조회</h1>
+    <p id="db-state">DB 확인 중</p>
+  </header>
+
+  <main>
+    <form id="search-form">
+      <fieldset>
+        <legend>노선과 여행일</legend>
+
+        <p>
+          <label for="origin">출발 공항</label><br>
+          <select id="origin" required>
+            <option value="">출발 공항 선택</option>
+          </select>
+        </p>
+
+        <p>
+          <label for="destination">도착 공항</label><br>
+          <select id="destination" required disabled>
+            <option value="">출발 공항을 먼저 선택하세요</option>
+          </select>
+        </p>
+
+        <p><button id="swap" type="button">출발지와 도착지 바꾸기</button></p>
+
+        <p>
+          <label for="date-from">여행일 시작</label><br>
+          <input id="date-from" type="date">
+        </p>
+
+        <p>
+          <label for="date-to">여행일 끝</label><br>
+          <input id="date-to" type="date">
+        </p>
+
+        <p><button id="search-button" type="submit" disabled>가격 확인</button></p>
+        <p>날짜를 비우면 저장된 전체 기간을 조회합니다. 출발 공항을 선택하면 실제 수집된 노선의 도착 공항만 표시합니다.</p>
+      </fieldset>
+    </form>
+
+    <hr>
+
+    <section>
+      <h2>현재 데이터 범위</h2>
+      <p>운임 달력에서 수집한 가격과 관측 시각을 표시합니다. 편명·실제 출발 시각·도착 시각은 아직 수집하지 않아 제공하지 않습니다.</p>
+    </section>
+
+    <section id="welcome">
+      <h2>가격을 확인할 노선을 선택하세요</h2>
+      <p>출발 공항을 누르면 선택 가능한 공항 목록이 열립니다.</p>
+    </section>
+
+    <section id="error" role="alert" hidden></section>
+
+    <section id="results" aria-live="polite" hidden>
+      <h2 id="route-title"></h2>
+      <p id="route-description"></p>
+      <p id="updated"></p>
+      <dl id="summary"></dl>
+      <div id="segments"></div>
+    </section>
+  </main>
+
+  <hr>
+  <footer>
+    <p>가격은 항공사 응답을 관측한 기록이며, 실제 결제 시점의 운임 및 좌석 상황과 다를 수 있습니다.</p>
+  </footer>
+
+  <script>
+    const $ = (selector) => document.querySelector(selector);
+    const form = $('#search-form');
+    const originInput = $('#origin');
+    const destinationInput = $('#destination');
+    const dateFromInput = $('#date-from');
+    const dateToInput = $('#date-to');
+    const button = $('#search-button');
+    let airports = [];
+    let routes = [];
+
+    function escapeHtml(value) {
+      return String(value ?? '')
+        .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;').replaceAll("'", '&#039;');
+    }
+
+    function airport(code) {
+      return airports.find((row) => row.iata === code) || { iata: code, name: null };
+    }
+
+    function airportLabel(row) {
+      return row.name ? `${row.name} (${row.iata})` : row.iata;
+    }
+
+    function option(row, selected) {
+      return `<option value="${escapeHtml(row.iata)}"${row.iata === selected ? ' selected' : ''}>${escapeHtml(airportLabel(row))}</option>`;
+    }
+
+    function populateOrigins(selected = '') {
+      const codes = [...new Set(routes.map((route) => route.origin))].sort();
+      originInput.innerHTML = '<option value="">출발 공항 선택</option>'
+        + codes.map((code) => option(airport(code), selected)).join('');
+    }
+
+    function populateDestinations(origin, selected = '') {
+      const codes = [...new Set(routes
+        .filter((route) => route.origin === origin)
+        .map((route) => route.destination))].sort();
+      destinationInput.disabled = codes.length === 0;
+      destinationInput.innerHTML = codes.length
+        ? '<option value="">도착 공항 선택</option>' + codes.map((code) => option(airport(code), selected)).join('')
+        : '<option value="">가능한 도착 공항이 없습니다</option>';
+      button.disabled = !(origin && destinationInput.value);
+    }
+
+    function money(amount, currency) {
+      if (amount === null || amount === undefined) return '판매 없음';
+      try {
+        return new Intl.NumberFormat('ko-KR', {
+          style: 'currency', currency, maximumFractionDigits: 0
+        }).format(amount);
+      } catch {
+        return `${Number(amount).toLocaleString('ko-KR')} ${currency}`;
+      }
+    }
+
+    function dayLabel(value) {
+      const parsed = new Date(`${value}T00:00:00`);
+      return new Intl.DateTimeFormat('ko-KR', {
+        year: 'numeric', month: 'short', day: 'numeric', weekday: 'short'
+      }).format(parsed);
+    }
+
+    function timeLabel(value) {
+      if (!value) return '관측 기록 없음';
+      return new Intl.DateTimeFormat('ko-KR', {
+        dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul'
+      }).format(new Date(value));
+    }
+
+    function sourceRows(segment) {
+      return [...segment.observations, ...segment.manual_fares]
+        .sort((a, b) => a.travel_date.localeCompare(b.travel_date)
+          || (a.amount ?? Infinity) - (b.amount ?? Infinity));
+    }
+
+    function detailEntries(row) {
+      if (row.source === 'manual') {
+        return {
+          '출처 유형': '수동 특가', '수동 입력 ID': row.override_id, '입력 시각': row.created_at,
+          '출처': row.source_name, '메모': row.note, '노선': `${row.origin} → ${row.destination}`,
+          '여행일': row.travel_date, '여정 유형': row.trip_type, '판매 국가': row.point_of_sale,
+          '통화': row.currency, '가격 종류': row.price_kind, '상대편 출발일': row.pair_date,
+          '판매 시작': row.valid_from, '판매 종료': row.valid_to
+        };
+      }
+      return {
+        '관측 ID': row.obs_id, '원본 캡처 ID': row.capture_id, '관측 시각 (UTC)': row.observed_at,
+        '파싱 시각 (UTC)': row.parsed_at, '파서 버전': row.parser_version,
+        '노선': `${row.origin} → ${row.destination}`, '여행일': row.travel_date,
+        '여정 유형': row.trip_type, '판매 국가': row.point_of_sale, '통화': row.currency,
+        '가격 종류': row.price_kind, '상대편 출발일': row.pair_date,
+        '여정 키': row.itinerary_key, '추가 정보': row.extras ? JSON.stringify(row.extras) : null,
+        '수집 실행 ID': row.capture?.run_id, '엔드포인트': row.capture?.endpoint,
+        '캡처 시각 (UTC)': row.capture?.captured_at, '요청 방식': row.capture?.request_method,
+        '요청 URL': row.capture?.request_url,
+        '요청 노선': row.capture ? `${row.capture.request_origin} → ${row.capture.request_destination}` : null,
+        '요청 여정 유형': row.capture?.request_trip_type,
+        '요청 판매 국가': row.capture?.request_point_of_sale, '요청 통화': row.capture?.request_currency,
+        '요청 날짜 범위': row.capture ? `${row.capture.request_date_from} — ${row.capture.request_date_to}` : null,
+        'HTTP 상태': row.capture?.http_status, 'Content-Type': row.capture?.content_type,
+        '원본 크기': row.capture?.body_bytes == null ? null : `${Number(row.capture.body_bytes).toLocaleString()} bytes`,
+        '원본 SHA-256': row.capture?.body_sha256
+      };
+    }
+
+    function renderDetails(row) {
+      return Object.entries(detailEntries(row))
+        .map(([key, value]) => `<dt>${escapeHtml(key)}</dt><dd>${value === null || value === undefined || value === '' ? '—' : escapeHtml(value)}</dd>`)
+        .join('');
+    }
+
+    function renderRow(row) {
+      const carrier = row.carrier_name ? `${row.carrier_name} (${row.carrier})` : row.carrier;
+      const observed = row.source === 'manual' ? row.created_at : row.observed_at;
+      return `<tr>
+        <td>${escapeHtml(dayLabel(row.travel_date))}<br><small>${escapeHtml(row.travel_date)}</small></td>
+        <td>${escapeHtml(carrier)}<br><small>${escapeHtml(row.trip_type)} / ${escapeHtml(row.price_kind)}${row.source === 'manual' ? ' / 수동 특가' : ''}</small></td>
+        <td>${escapeHtml(money(row.amount, row.currency))}<br><small>${escapeHtml(row.point_of_sale)} 판매 기준</small></td>
+        <td>${escapeHtml(timeLabel(observed))}</td>
+        <td><details><summary>보기</summary><dl>${renderDetails(row)}</dl></details></td>
+      </tr>`;
+    }
+
+    function renderSegment(segment, title) {
+      const rows = sourceRows(segment);
+      if (!rows.length) {
+        return `<section><h3>${escapeHtml(title)}</h3><p>이 방향·기간의 저장된 가격이 없습니다.</p></section>`;
+      }
+      return `<section>
+        <h3>${escapeHtml(title)} (${rows.length.toLocaleString()}건)</h3>
+        <table>
+          <thead><tr><th>여행일</th><th>항공사 / 종류</th><th>가격</th><th>관측 시각</th><th>근거</th></tr></thead>
+          <tbody>${rows.map(renderRow).join('')}</tbody>
+        </table>
+      </section>`;
+    }
+
+    function showError(message) {
+      $('#welcome').hidden = true;
+      $('#results').hidden = true;
+      const box = $('#error');
+      box.innerHTML = `<h2>오류</h2><p>${escapeHtml(message)}</p>`;
+      box.hidden = false;
+    }
+
+    function render(data) {
+      $('#welcome').hidden = true;
+      $('#error').hidden = true;
+      $('#results').hidden = false;
+      const from = data.route.origin;
+      const to = data.route.destination;
+      $('#route-title').textContent = `${from.iata} → ${to.iata}`;
+      $('#route-description').textContent = `${airportLabel(from)} 출발 · ${airportLabel(to)} 도착`;
+      $('#updated').textContent = data.latest_observed_at
+        ? `최근 관측: ${timeLabel(data.latest_observed_at)}` : '관측 기록 없음';
+      $('#summary').innerHTML = `
+        <dt>가는 편 최저</dt><dd>${escapeHtml(money(data.outbound.lowest_amount, data.outbound.currency))}</dd>
+        <dt>오는 편 최저</dt><dd>${escapeHtml(money(data.return.lowest_amount, data.return.currency))}</dd>
+        <dt>가는 편 기록</dt><dd>${data.outbound.count.toLocaleString()}건</dd>
+        <dt>오는 편 기록</dt><dd>${data.return.count.toLocaleString()}건</dd>`;
+      $('#segments').innerHTML = [
+        renderSegment(data.outbound, `가는 편 ${from.iata} → ${to.iata}`),
+        renderSegment(data.return, `오는 편 ${to.iata} → ${from.iata}`)
+      ].join('<hr>');
+
+      const params = new URLSearchParams({ origin: from.iata, destination: to.iata });
+      if (dateFromInput.value) params.set('date_from', dateFromInput.value);
+      if (dateToInput.value) params.set('date_to', dateToInput.value);
+      history.replaceState(null, '', `?${params}`);
+    }
+
+    async function search() {
+      const origin = originInput.value;
+      const destination = destinationInput.value;
+      if (!origin || !destination) return showError('출발 공항과 도착 공항을 선택해 주세요.');
+      button.disabled = true;
+      button.textContent = '조회 중…';
+      const params = new URLSearchParams({ origin, destination });
+      if (dateFromInput.value) params.set('date_from', dateFromInput.value);
+      if (dateToInput.value) params.set('date_to', dateToInput.value);
+      try {
+        const response = await fetch(`/api/prices?${params}`);
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || '가격을 불러오지 못했습니다.');
+        render(data);
+      } catch (error) {
+        showError(error.message);
+      } finally {
+        button.disabled = !(originInput.value && destinationInput.value);
+        button.textContent = '가격 확인';
+      }
+    }
+
+    originInput.addEventListener('change', () => populateDestinations(originInput.value));
+    destinationInput.addEventListener('change', () => {
+      button.disabled = !(originInput.value && destinationInput.value);
+    });
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      search();
+    });
+    $('#swap').addEventListener('click', () => {
+      const oldOrigin = originInput.value;
+      const oldDestination = destinationInput.value;
+      populateOrigins(oldDestination);
+      populateDestinations(oldDestination, oldOrigin);
+    });
+
+    async function initialize() {
+      const state = $('#db-state');
+      try {
+        const [healthResponse, airportsResponse] = await Promise.all([
+          fetch('/api/health'), fetch('/api/airports')
+        ]);
+        const health = await healthResponse.json();
+        if (!health.ok) throw new Error(health.detail || 'DB 연결 실패');
+        if (!airportsResponse.ok) throw new Error('공항 목록을 불러오지 못했습니다.');
+        const airportData = await airportsResponse.json();
+        airports = airportData.airports;
+        routes = airportData.routes;
+        state.textContent = `${health.price_count.toLocaleString()}개 가격 준비됨`;
+
+        const params = new URLSearchParams(location.search);
+        const selectedOrigin = (params.get('origin') || '').toUpperCase();
+        const selectedDestination = (params.get('destination') || '').toUpperCase();
+        populateOrigins(selectedOrigin);
+        populateDestinations(selectedOrigin, selectedDestination);
+        dateFromInput.value = params.get('date_from') || '';
+        dateToInput.value = params.get('date_to') || '';
+        if (originInput.value && destinationInput.value) search();
+      } catch (error) {
+        state.textContent = 'DB 연결 필요';
+        showError(error.message);
+      }
+    }
+
+    initialize();
+  </script>
+</body>
+</html>

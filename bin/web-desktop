@@ -2,21 +2,8 @@
 set -euo pipefail
 
 project_dir=/home/baesangik/Desktop/flymetothedeal
-server_url=http://127.0.0.1:8000
-page_title='<title>Fly me to the deal — 가격 조회</title>'
-browser_opener=${FTD_BROWSER_OPENER:-xdg-open}
 
 cd "$project_dir"
-
-is_our_server() {
-    local page
-    page=$(curl --fail --silent --max-time 1 "$server_url/") || return 1
-    [[ "$page" == *"$page_title"* ]]
-}
-
-open_browser() {
-    nohup "$browser_opener" "$server_url" >/dev/null 2>&1 &
-}
 
 show_error() {
     printf '%s\n' "$1" >&2
@@ -25,28 +12,20 @@ show_error() {
     fi
 }
 
-if is_our_server; then
-    printf '서버가 이미 실행 중입니다. 브라우저를 엽니다: %s\n' "$server_url"
-    open_browser
-    exit 0
-fi
-
 if (exec 3<>/dev/tcp/127.0.0.1/8000) 2>/dev/null; then
-    show_error '8000번 포트를 다른 프로그램이 사용 중입니다.'
+    show_error '8000번 포트를 이미 사용 중입니다. 기존 서버 콘솔을 먼저 닫아 주세요.'
     read -r -p '창을 닫으려면 Enter를 누르세요. ' _
     exit 1
 fi
 
-# 서버가 준비된 뒤 브라우저를 연다. 서버 프로세스는 아래 exec로 터미널에 남는다.
-(
-    for _ in {1..40}; do
-        if is_our_server; then
-            open_browser
-            exit 0
-        fi
-        sleep 0.25
-    done
-    show_error '웹 서버가 10초 안에 준비되지 않았습니다. 터미널 로그를 확인하세요.'
-) &
+printf '이 콘솔이 웹 서버입니다. 콘솔을 닫으면 서버도 종료됩니다.\n'
+set +e
+"$project_dir/bin/web" --open-browser
+status=$?
+set -e
 
-exec "$project_dir/bin/web"
+if (( status != 0 )); then
+    show_error "웹 서버가 오류로 종료되었습니다 (종료 코드: $status)."
+    read -r -p '창을 닫으려면 Enter를 누르세요. ' _
+fi
+exit "$status"

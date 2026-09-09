@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+project_dir=/home/baesangik/Desktop/flymetothedeal
+cd "$project_dir"
+exec .venv/bin/python -m ftd.web "$@"
