@@ -1,11 +1,15 @@
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=항공권 가격 조회 서버
-Comment=flymetothedeal 가격 조회 웹 서버를 실행합니다
-Exec=/home/baesangik/Desktop/flymetothedeal/bin/web
+Name=Fly Me to the Deal
+Name[ko]=항공권 가격 조회
+GenericName=Airfare Price Viewer
+GenericName[ko]=항공권 가격 조회
+Comment=Start the local price viewer and open it in a browser
+Comment[ko]=가격 조회 서버를 실행하고 브라우저에서 엽니다
+Exec=/home/baesangik/Desktop/flymetothedeal/bin/web-desktop
 Path=/home/baesangik/Desktop/flymetothedeal
 Terminal=true
-Icon=network-server
-Categories=Network;
-StartupNotify=true
+Icon=internet-web-browser
+Categories=Network;WebBrowser;
+StartupNotify=false
