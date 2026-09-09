@@ -1,0 +1,167 @@
+"""수집 러너. 어댑터와 DB를 잇는다.
+
+순서가 핵심이다::
+
+    fetch  ->  raw 커밋  ->  parse  ->  rows 커밋
+
+raw를 먼저 커밋해야 파서가 터져도 응답이 남는다. 남아 있으면 파서를 고친 뒤
+:func:`reparse`로 재수집 없이 다시 파싱할 수 있다.
+
+이 모듈은 네트워크를 직접 만지지 않는다. 항공사와 대화하는 곳은 어댑터
+경계 뒤이다.
+"""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+import time
+from dataclasses import dataclass, field
+
+from ftd import db
+from ftd.adapter import CarrierAdapter, NoServiceError, ParseError, Route
+
+log = logging.getLogger("ftd.runner")
+
+#: 노선 사이 기본 간격(초). 항공사 쪽을 몰아치지 않는다.
+REQUEST_SPACING_S = 5.0
+
+#: 카나리아: 한 실행에서 "미운항" 판정 비율이 이 값을 넘으면 중단한다.
+#: 진짜로 안 파는 노선이 몇 개 있는 건 정상이지만, 절반이 미운항으로 나오면
+#: 노선이 사라진 게 아니라 우리 판정이 깨진 것이다.
+MAX_NO_SERVICE_RATIO = 0.2
+#: 비율을 보기 전에 최소 이만큼은 관측한다(노선 2개짜리 실행에서 오발동 방지).
+NO_SERVICE_MIN_SAMPLE = 5
+
+
+class NoServiceCanary(RuntimeError):
+    """미운항 판정이 너무 많다. 수집을 중단한다."""
+
+
+@dataclass
+class RouteResult:
+    route: Route
+    trip_type: str
+    pos: str
+    capture_ids: list[str] = field(default_factory=list)
+    n_rows: int = 0
+    n_priced: int = 0
+    status: str = "OK"          # OK | NO_SERVICE | NO_BODY
+    error: str | None = None
+
+
+def _commit_rows(conn: sqlite3.Connection, capture_id: str, observed_at: str,
+                 adapter: CarrierAdapter, rows: list) -> int:
+    """행 커밋을 한 트랜잭션으로 묶는다. 절반만 들어가는 일이 없게."""
+    conn.execute("BEGIN")
+    try:
+        n = db.insert_price_obs(conn, capture_id, observed_at, adapter.parser_version, rows)
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    return n
+
+
+def collect_route(conn: sqlite3.Connection, adapter: CarrierAdapter, run_id: str,
+                  origin: str, destination: str, trip_type: str, pos: str) -> RouteResult:
+    """노선 1개를 수집한다.
+
+    ``ParseError``는 fail-closed로 그대로 올린다(raw는 이미 커밋돼 있다).
+    ``NoServiceError``만 죽이지 않는다 — 항공사가 미운항을 명시한 경우이고,
+    운항이 없는 노선은 실제로 있다. 이때만 ``route_snapshot``에
+    ``is_operating=0``으로 남긴다. 구조를 못 찾은 0건은 여기 오지 않는다
+    (어댑터가 ParseError로 던진다).
+    """
+    res = RouteResult(Route(adapter.carrier, origin, destination), trip_type, pos)
+
+    for cap in adapter.fetch(origin, destination, trip_type, pos):
+        # 1) raw 먼저 커밋. 파싱이 터져도 여기까지는 남는다.
+        capture_id = db.insert_raw_capture(conn, run_id, cap)
+        res.capture_ids.append(capture_id)
+
+        if cap.body is None:
+            res.status = "NO_BODY"
+            res.error = cap.transport_error or f"HTTP {cap.http_status}"
+            log.error("%s %s->%s: 본문 없음 (%s)", adapter.carrier, origin, destination, res.error)
+            continue
+
+        # 2) 파싱. 순수함수 — 여기서 네트워크가 일어나면 안 된다.
+        try:
+            rows = adapter.parse(cap)
+        except NoServiceError as e:
+            res.status = "NO_SERVICE"
+            res.error = str(e)
+            db.insert_route_snapshot(conn, capture_id, cap.captured_at,
+                                     adapter.carrier, cap.req_origin,
+                                     cap.req_destination, [])
+            log.info("%s %s->%s 미운항(항공사 응답): %s",
+                     adapter.carrier, origin, destination, e)
+            continue
+
+        # 3) 행 커밋.
+        res.n_rows += _commit_rows(conn, capture_id, cap.captured_at, adapter, rows)
+        res.n_priced += sum(1 for r in rows if r.amount is not None)
+        db.insert_route_snapshot(conn, capture_id, cap.captured_at,
+                                 adapter.carrier, cap.req_origin,
+                                 cap.req_destination, rows)
+
+    return res
+
+
+def collect(conn: sqlite3.Connection, adapter: CarrierAdapter, routes=None,
+            trip_type: str = "OW", pos: str = "KOR",
+            spacing: float = REQUEST_SPACING_S) -> dict:
+    """어댑터의 노선을 순회 수집한다."""
+    routes = list(routes if routes is not None else adapter.routes())
+    airport_rows = getattr(adapter, "airport_rows", None)
+    if callable(airport_rows):
+        # 항공사가 내려준 공항 선택 데이터만 마스터에 반영한다.
+        db.upsert_airports(conn, airport_rows())
+    run_id = db.new_id()
+    summary = {"run_id": run_id, "routes": len(routes), "ok": 0, "no_service": 0,
+               "no_body": 0, "captures": 0, "rows": 0, "aborted": False}
+
+    for i, route in enumerate(routes):
+        res = collect_route(conn, adapter, run_id, route.origin, route.destination,
+                            trip_type, pos)
+        summary["captures"] += len(res.capture_ids)
+        summary["rows"] += res.n_rows
+        summary[{"OK": "ok", "NO_SERVICE": "no_service", "NO_BODY": "no_body"}[res.status]] += 1
+
+        seen = i + 1
+        ratio = summary["no_service"] / seen
+        if seen >= NO_SERVICE_MIN_SAMPLE and ratio > MAX_NO_SERVICE_RATIO:
+            summary["aborted"] = True
+            raise NoServiceCanary(
+                f"{seen}개 중 {summary['no_service']}개가 미운항 판정"
+                f"({ratio:.0%} > {MAX_NO_SERVICE_RATIO:.0%}). "
+                "노선이 사라진 게 아니라 판정이 깨졌을 가능성이 높다. 중단한다."
+            )
+
+        if spacing and i < len(routes) - 1:
+            time.sleep(spacing)
+    return summary
+
+
+def reparse(conn: sqlite3.Connection, adapter: CarrierAdapter, run_id: str | None = None,
+            endpoint: str | None = None) -> dict:
+    """저장된 원본을 다시 파싱해 price_obs에 새 버전으로 append 한다.
+
+    기존 행은 고치지 않는다(append-only). 같은 자연키가 새 parser_version으로
+    한 번 더 쌓이고, 읽는 쪽은 ``price_obs_latest`` 뷰로 최신 것만 본다.
+    """
+    stats = {"captures": 0, "rows": 0, "no_service": 0,
+             "parser_version": adapter.parser_version}
+    for cap in db.iter_captures(conn, carrier=adapter.carrier, run_id=run_id, endpoint=endpoint):
+        stats["captures"] += 1
+        try:
+            rows = adapter.parse(cap)
+        except NoServiceError:
+            stats["no_service"] += 1
+            continue
+        except ParseError:
+            log.error("재파싱 실패: capture_id=%s", cap.capture_id)
+            raise
+        stats["rows"] += _commit_rows(conn, cap.capture_id, cap.captured_at, adapter, rows)
+    return stats

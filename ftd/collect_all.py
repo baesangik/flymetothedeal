@@ -1,0 +1,102 @@
+"""등록된 항공사 어댑터를 한 번에 실행하는 수집 진입점."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+from ftd import db, runner
+from ftd.adapter import CarrierAdapter
+from ftd.jinair_adapter import JinAirAdapter
+
+log = logging.getLogger("ftd.collect_all")
+
+
+@dataclass(frozen=True)
+class AdapterSpec:
+    """어댑터 생성법과 그 어댑터가 지원하는 요청 축."""
+
+    name: str
+    factory: Callable[[], CarrierAdapter]
+    trip_type: str
+    pos: str
+
+
+# 새 항공사 어댑터가 생기면 이 목록에 실행 설정 한 줄만 추가한다.
+ADAPTERS = (
+    AdapterSpec("진에어", JinAirAdapter, "RT", "KOR"),
+)
+
+
+def run_all(
+    *,
+    db_path: Path | str = db.DEFAULT_DB,
+    lock_path: Path | str = db.DEFAULT_LOCK,
+    spacing: float = runner.REQUEST_SPACING_S,
+    specs: tuple[AdapterSpec, ...] = ADAPTERS,
+) -> tuple[list[tuple[str, dict]], list[tuple[str, str]]]:
+    """등록된 어댑터를 모두 실행한다.
+
+    한 항공사의 fail-closed 오류는 기록한 뒤 다음 항공사로 넘어간다. 전체 실행은
+    하나의 writer lock 안에 두고, 하나라도 실패하면 호출자가 비정상 종료하도록
+    실패 목록을 돌려준다.
+    """
+    successes: list[tuple[str, dict]] = []
+    failures: list[tuple[str, str]] = []
+    with db.SingleWriterLock(Path(lock_path)):
+        conn = db.connect(db_path)
+        try:
+            for spec in specs:
+                log.info("[%s] 수집 시작", spec.name)
+                try:
+                    with spec.factory() as adapter:
+                        summary = runner.collect(
+                            conn,
+                            adapter,
+                            trip_type=spec.trip_type,
+                            pos=spec.pos,
+                            spacing=spacing,
+                        )
+                except Exception as exc:
+                    log.exception("[%s] 수집 실패", spec.name)
+                    failures.append((spec.name, f"{type(exc).__name__}: {exc}"))
+                    continue
+                successes.append((spec.name, summary))
+                log.info("[%s] 수집 완료: %s", spec.name, summary)
+        finally:
+            conn.close()
+    return successes, failures
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="등록된 항공사 어댑터 전체 수집")
+    parser.add_argument("--db", type=Path, default=db.DEFAULT_DB)
+    parser.add_argument("--lock", type=Path, default=db.DEFAULT_LOCK)
+    parser.add_argument("--spacing", type=float, default=runner.REQUEST_SPACING_S)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    successes, failures = run_all(
+        db_path=args.db,
+        lock_path=args.lock,
+        spacing=args.spacing,
+    )
+    print(f"수집 성공 {len(successes)}개 / 실패 {len(failures)}개")
+    for name, summary in successes:
+        print(f"  OK   {name}: {summary}")
+    for name, error in failures:
+        print(f"  FAIL {name}: {error}")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

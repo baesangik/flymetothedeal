@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+project_dir=/home/baesangik/Desktop/flymetothedeal
+cd "$project_dir" || exit 1
+
+mkdir -p data/logs
+log_file="data/logs/collect_$(date -u +%Y%m).log"
+
+.venv/bin/python -m ftd.collect_all 2>&1 | tee -a "$log_file"
+collect_rc=${PIPESTATUS[0]}
+
+printf '\n종료 코드: %s\n로그: %s/%s\n' "$collect_rc" "$project_dir" "$log_file"
+if [[ -t 0 ]]; then
+    read -r -p '창을 닫으려면 Enter를 누르세요. ' _
+fi
+exit "$collect_rc"

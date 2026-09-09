@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=항공권 가격 전체 수집
+Comment=등록된 모든 항공사 어댑터를 순서대로 실행합니다
+Exec=/home/baesangik/Desktop/flymetothedeal/bin/collect-all
+Path=/home/baesangik/Desktop/flymetothedeal
+Terminal=true
+Icon=utilities-terminal
+Categories=Utility;
+StartupNotify=true

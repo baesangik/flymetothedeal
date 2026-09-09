@@ -1,52 +1,158 @@
 # flymetothedeal — Step 1 수집기
 
-한일 편도 항공권 가격을 매일 수집한다. Step 2(다구간 동선)는 아직 만들지 않는다.
+한일 항공권 가격을 매일 수집해서 쌓는다. 다구간 최저가 동선(Step 2)은 아직
+만들지 않는다. 수집은 항공사 사이트에서 직접 한다(첫 대상: 진에어).
 
-## 구성
+## 3층 구조
+
+| 층 | 테이블 | 뜻 |
+|---|---|---|
+| 1 | `raw_capture` | 항공사 응답 **원본**(gzip BLOB) + 요청 URL/본문 + HTTP 상태 + 캡처 시각 + `parser_version` |
+| 2 | `price_obs` | 정규화된 가격 행. append-only. `capture_id`로 원본 역참조 |
+| 3 | `airport` / `route_snapshot` / `fare_override` | 공항 마스터 / 운항 노선 관측 / 뉴스레터 특가 수동 입력(soft delete) |
+
+원본을 통째로 남기는 이유는 하나다. **파서를 고쳐도 재수집 없이 전체 재파싱할
+수 있어야 한다.** 그래서 `raw_capture`는 불변이고, 재파싱은 원본을 고치는 게
+아니라 `price_obs`에 새 `parser_version`으로 다시 쌓는 것이다.
+
+## 파일
 
 | 파일 | 역할 |
 |---|---|
-| `ftd/fli_patch.py` | fli 0.9.0의 Airport enum alias 충돌 교정. **fli 내부를 건드리는 유일한 곳.** import 시점 자기검증, 실패시 죽는다 |
-| `ftd/pairs.py` | 수집 대상 노선 (편도 양방향 86쌍) |
-| `ftd/db.py` | SQLite. flock 단일 writer, 미완 capture ABANDONED 마감 |
-| `ftd/collect.py` | 수집기. **fli를 호출하는 유일한 모듈** |
-| `schema.sql` | DDL. `price_obs` append-only는 트리거로 강제 |
-| `bin/daily.sh` | cron 진입점 |
+| `schema.sql` | DDL. append-only/불변을 트리거로, `amount>0`을 CHECK로 강제 |
+| `ftd/db.py` | SQLite 접근. flock 단일 writer, 원본 gzip 저장/복원 |
+| `ftd/adapter.py` | 어댑터 경계. `Route` / `RawCapture` / `PriceObs` / `CarrierAdapter` |
+| `ftd/jinair_adapter.py` | 정상 Playwright Chrome 세션, 한국발 일본 왕복 노선 발견/달력 수집 |
+| `ftd/runner.py` | 수집 러너와 재파싱, 미운항 카나리아 |
+| `ftd/collect_all.py` | 등록된 모든 항공사 어댑터를 순차 실행하는 진입점 |
+| `ftd/web.py` / `ftd/web.html` | 저장된 최신 가격을 읽기 전용으로 조회하는 FastAPI/API 화면 |
 
-## 실행
+DB 파일은 `data/ftd.db`다.
 
-```bash
-.venv/bin/python -m ftd.collect
+`legacy/` 는 구 fli/Google Flights 수집기와 그 테스트·픽스처다. 참고용으로만
+두고 유지보수하지 않으며, `pytest` 수집 대상이 아니다.
+
+## 자연키
+
+`price_obs`의 자연키는 8개다. 하나라도 빼면 서로 다른 가격이 같은 행으로
+뭉개진다.
+
+```
+carrier, origin, destination, travel_date,
+trip_type, point_of_sale, currency, price_kind
 ```
 
-옵션: `--spacing` 요청 간격(초, 기본 5), `--limit N` 앞 N쌍만, `-v` 디버그.
+실측 근거:
 
-## 왜 이렇게 되어 있나
+* `KIX→ICN / RT / KOR` = 111,900원, `KIX→ICN / OW / JPN` = 149,200원
+  → `trip_type`, `point_of_sale`이 없으면 뭉개진다
+* 달력 표시 78,000원 vs 실제 조회 76,500원
+  → `price_kind`(`calendar` / `availability`)가 없으면 뭉개진다
 
-**fli의 Airport enum은 48개 코드를 잃는다.** `Enum("Airport", AIRPORT_NAMES)`는
-값(공항 이름)이 겹치면 두 번째를 alias로 접는다. 한일 노선에서는 `OKA`(오키나와
-나하)가 `NAH`(인도네시아 Tahuna 나하)로 접혀서 두 가지가 터진다:
+자연키는 UNIQUE가 아니다. 같은 키를 매일 관측해 쌓는 게 목적이다. 최신 값만
+보려면 `price_obs_latest` 뷰를 쓴다.
 
-1. 디코드시 `_AIRPORT_BY_CODE`에 OKA가 없어 **그 행이 조용히 드롭**된다
-   (106개 노선 스윕에서 426행).
-2. `Airport.OKA`가 예외 없이 `Airport.NAH`를 돌려줘서 **와이어에 `"NAH"`가
-   실린다** — 오키나와를 요청하고 인도네시아를 조회한다.
+`trip_type`은 `OW` / `RT_OUT` / `RT_IN` 3값이다. 진에어 왕복 달력은
+방향별 구성가격을 독립된 약 180일 배열로 준다. 따라서 calendar
+`RT_OUT`/`RT_IN`은 `pair_date` 없이 저장하고, 귀국일이 출국일보다
+늦다는 조건으로 모든 왕복 조합을 만들 수 있다. 실제 여정에 종속되는
+`availability`만 `itinerary_key`/`pair_date`로 묶는다.
 
-2번이 더 위험하다. 그래서 `capture.req_origin`과 `capture.wire_origin`을
-따로 기록하고 매 capture마다 대조한다. 다르면 죽는다.
+## 진에어 왕복 어댑터
 
-**가격 파싱을 `SearchDates.search()`에 맡기지 않는다.** 그 함수는 가격 없는
-날짜를 버린다. 우리는 NULL로 남겨야 하므로 원본 응답을 직접 디코드한다.
+`JinAirAdapter` 의 현재 범위는 한국 POS/KRW의 한국→일본 왕복이다.
+편도는 후순위로 둡다.
 
-**horizon 60일 고정.** fli는 61일을 넘기면 요청을 병렬로 쪼개서 capture와
-원본 응답이 1:1로 안 맞는다.
+* 기본으로 화면을 표시하는 시스템 Chrome과 `data/jinair-browser/` 지속
+  프로필을 쓴다. 일반 Chrome을 먼저 시작하고 Playwright가 CDP로 연결한다.
+  헤드리스 사용을 기본값으로 두지 않는다.
+* CAPTCHA/Cloudflare 확인 화면이나 HTTP 403/429를 보면 우회·자동
+  재시도 없이 `BotChallengeError`로 중단한다.
+* 첫 페이지의 공항 선택 데이터로 한국 출발지별 활성 일본 도착지를
+  읽는다. 출발지 없이 도착지 버튼을 누르면 진에어 화면이 먼저 출발지를
+  선택하라고 막기 때문에, 한국 출발지를 한 번씩 선택하고 그때 활성화되는
+  일본 도착지만 모은다. 하드코딩한 노선표는 없다.
+* 노선 1개당 가격 요청은 두 번이다. 진에어 화면도 목적지를 선택하는 순간
+  출국일 클릭 전에 두 응답을 모두 미리 받는다.
 
-## Rate limit (중요)
+```text
+{O}{D}/RT/KOR/KRW/totalamounts.json  -> RT_OUT 약 180일
+{D}{O}/RT/KOR/KRW/totalamounts.json  -> RT_IN  약 180일
+```
 
-fli 내부 리미터는 10 req/s를 허용하지만 **그 속도로 지속 호출하면 Google이
-429로 막는다** (실측). 5초 간격 30회는 멀쩡했고, 전속력 550회는 차단됐다.
-차단은 `Retry-After` 없이 HTML 페이지로 온다. 기본 `--spacing 5`를 낮추지 마라.
-연속 429가 3회 쌓이면 그날 수집을 포기한다.
+달력 월 이동이나 날짜 버튼 클릭에는 추가 가격 요청이 없다. 브라우저
+세션과 노선 목록은 어댑터 인스턴스 하나를 닫지 않고 재사용해야 한다.
+두 번째 `{D}{O}` URL은 별도의 역방향 왕복 검색이 아니다. 원래 `O→D` 왕복
+예약에서 출국일을 고른 다음 귀국일 달력을 표시하는 데 쓰이는 응답이며,
+화면은 미리 받은 배열을 재사용한다. 저장할 때만 실제 귀국 구간 방향인
+`D→O / RT_IN`으로 정규화한다.
+약 180일의 출국일×귀국일 조합을 미리 만들지도 않는다. 방향별 배열 두 개만
+저장하므로 노선당 저장량은 제곱이 아니라 날짜 수에 비례하고, 실제 조합은
+필요할 때 `오는 날 > 가는 날` 조건으로 만들 수 있다.
+
+## amount는 정수
+
+`amount`는 통화의 최소 단위 **정수**다(KRW/JPY는 원/엔 그대로). 부동소수점으로
+두면 경로를 합산할 때 76500.00000001 같은 값이 생겨서 최저가 비교와
+`GROUP BY amount`가 조용히 어긋난다. 소수부가 있는 값이 들어오면
+`NonIntegerAmountError`다. 미판매는 `NULL`, 0은 파싱 실패다.
+
+## 공항 마스터
+
+`airport`는 **항공사 공항 목록 응답으로만 채운다**(`db.upsert_airports`).
+공항 목록을 코드에 손으로 적지 않는다 — 일본만 공항이 97개고, 우리가 아는
+만큼만 적으면 나머지는 `price_obs`의 FK에서 통째로 터진다. 응답에 없는
+필드(`name`/`country`/`tz`)는 지어내지 않고 NULL로 둔다.
+
+## 0건의 두 가지 뜻
+
+행이 0건일 때 이유를 반드시 갈라야 한다. 섞으면 응답 구조가 바뀌었을 때
+전 노선이 "운항 안 함"으로 조용히 기록되고 아무 에러도 안 난다 — fail-closed로
+막으려던 바로 그 실패다.
+
+| 상황 | 어댑터가 던지는 것 | 러너 |
+|---|---|---|
+| 항공사가 미운항/미판매를 **명시** | `NoServiceError` | `route_snapshot.is_operating=0`으로 기록하고 계속 |
+| 그 외 전부(구조를 못 찾음 포함) | `ParseError` | 중단 |
+
+판정할 근거가 없으면 `ParseError`다. 추가로 한 실행에서 미운항 판정 비율이
+`MAX_NO_SERVICE_RATIO`(기본 20%, 최소 표본 5노선)를 넘으면 러너가
+`NoServiceCanary`로 중단한다.
+
+## 어댑터 경계
+
+항공사별 테이블을 만들지 않는다. 항공사 고유 필드(fare basis, 기종, 세금 코드별
+내역)는 `PriceObs.extras` JSON이나 원본 재조회로 해결한다.
+
+```python
+class CarrierAdapter(Protocol):
+    carrier: str
+    parser_version: str
+    def routes(self) -> list[Route]: ...
+    def fetch(self, o, d, trip_type, pos) -> list[RawCapture]: ...
+    def parse(self, cap: RawCapture) -> list[PriceObs]: ...
+```
+
+`parse`는 **순수함수**다. 네트워크 접근 금지. `RawCapture.body`만 받아 행을
+뱉는다. 그래서 저장된 실응답이 그대로 테스트 픽스처가 된다.
+
+## 러너 순서
+
+```
+fetch  ->  raw 커밋  ->  parse  ->  rows 커밋
+```
+
+raw를 먼저 커밋해야 파서가 터져도 응답이 남는다. 남아 있으면
+`runner.reparse()`로 재수집 없이 다시 파싱한다.
+
+## 하드 룰
+
+* `price_obs`, `raw_capture`에 UPDATE/DELETE 금지 (트리거가 막는다)
+* `parse` 결과 0건 → `NoServiceError` 또는 `ParseError`. 빈 리스트 반환 금지
+* `amount`는 정수. `0` → 파싱 실패로 보고 예외. 미판매는 `NULL`
+* 공항 목록을 하드코딩하지 않는다
+* 테스트에 목 데이터 금지. 저장된 실응답만 쓴다
+* 응답 구조를 추측하지 않는다. 모르면 캡처해서 확인한다
 
 ## 테스트
 
@@ -54,5 +160,32 @@ fli 내부 리미터는 10 req/s를 허용하지만 **그 속도로 지속 호�
 .venv/bin/python -m pytest tests/ -q
 ```
 
-`tests/fixtures/raw/`의 실제 응답 36개만 쓴다. 목 데이터 없음.
-네트워크가 필요한 테스트는 `FTD_LIVE=1`로 켠다.
+## 전체 수집 런처
+
+`flymetothedeal.desktop`을 더블클릭하면 `ftd.collect_all`에 등록된 모든 항공사
+어댑터를 차례로 실행한다. 현재 등록 항목은 진에어 하나다. 실행 로그는
+`data/logs/collect_YYYYMM.log`에 누적되고, 결과를 확인할 수 있도록 터미널은
+Enter를 누를 때까지 열린다. 터미널에서는 아래처럼 같은 작업을 실행할 수 있다.
+
+```bash
+.venv/bin/python -m ftd.collect_all
+```
+
+진에어 파서는 저장된 실제 왕복 달력 응답 fixture로 검증한다. 테스트 실행 중에는
+라이브 항공사 호출이나 `data/` 아래 실제 DB 적재를 하지 않는다.
+
+## 가격 조회 웹
+
+수집된 `data/ftd.db`를 변경하지 않고 읽기 전용으로 조회한다. 출발 공항과 도착
+공항, 선택적인 여행일 범위를 입력하면 가는 편과 반대 방향의 오는 편을 함께
+보여준다. 가격 행의 판매 국가·통화·가격 종류뿐 아니라 원본 capture의 엔드포인트,
+HTTP 상태, 파서 버전과 관측 시각도 상세 보기에서 확인할 수 있다.
+
+```bash
+.venv/bin/python -m ftd.web
+# 또는
+bin/web
+```
+
+브라우저에서 `http://127.0.0.1:8000`을 연다. 현재 수집 스키마에는 편명과 실제
+출발·도착 시각이 없으므로 웹에서도 이를 추측해서 표시하지 않는다.
