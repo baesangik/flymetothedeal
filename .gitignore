@@ -3,3 +3,5 @@ __pycache__/
 data/
 *.db
 *.db-journal
+.env
+.env.*
