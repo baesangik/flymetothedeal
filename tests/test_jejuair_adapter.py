@@ -19,7 +19,11 @@ from ftd.adapter import (
     RawCapture,
     Route,
 )
-from ftd.jejuair_adapter import JejuAirAdapter, UnsupportedRequest, _calendar_windows
+from ftd.jejuair_adapter import (
+    JejuAirAdapter,
+    UnsupportedRequest,
+    _calendar_search_months,
+)
 
 RAW = Path(__file__).parent / "fixtures" / "raw"
 CALENDAR = RAW / "jejuair_icnkix_rt_20260909.json"
@@ -77,13 +81,27 @@ def test_satisfies_carrier_adapter_protocol_without_starting_browser(tmp_path):
     assert isinstance(adapter, CarrierAdapter)
 
 
-def test_180_day_windows_use_one_request_per_two_response_months():
-    assert _calendar_windows(date(2026, 9, 9), 180) == [
-        (date(2026, 9, 1), date(2026, 9, 9), date(2026, 10, 31)),
-        (date(2026, 11, 1), date(2026, 11, 1), date(2026, 12, 31)),
-        (date(2027, 1, 1), date(2027, 1, 1), date(2027, 2, 28)),
-        (date(2027, 3, 1), date(2027, 3, 1), date(2027, 3, 7)),
+def test_180_day_ui_navigation_moves_one_month_at_a_time():
+    assert _calendar_search_months(date(2026, 9, 9), 180) == [
+        date(2026, 9, 1),
+        date(2026, 10, 1),
+        date(2026, 11, 1),
+        date(2026, 12, 1),
+        date(2027, 1, 1),
+        date(2027, 2, 1),
+        date(2027, 3, 1),
     ]
+
+
+def test_empty_success_response_is_ui_no_delta_not_no_service():
+    class Response:
+        status = 200
+
+        @staticmethod
+        def json():
+            return {"code": "0000", "message": "SUCCESS", "data": {}}
+
+    assert JejuAirAdapter._calendar_response_state(Response()) == "empty"
 
 
 def test_parse_real_response_splits_both_directions_and_sums_total():
@@ -147,6 +165,22 @@ def test_non_integer_component_in_mutated_real_response_fails_closed():
     cap = replace(_capture(), body=json.dumps(payload).encode())
 
     with pytest.raises(NonIntegerAmountError):
+        JejuAirAdapter(profile_dir=None).parse(cap)
+
+
+def test_missing_one_direction_date_fails_closed():
+    payload = json.loads(CALENDAR.read_bytes())
+    markets = payload["data"]["lowfares"]["lowFareDateMarkets"]
+    payload["data"]["lowfares"]["lowFareDateMarkets"] = [
+        item for item in markets
+        if not (
+            item["origin"] == "ICN"
+            and item["departureDate"].startswith("2026-09-10")
+        )
+    ]
+    cap = replace(_capture(), body=json.dumps(payload).encode())
+
+    with pytest.raises(ParseError, match="날짜 범위 불완전"):
         JejuAirAdapter(profile_dir=None).parse(cap)
 
 

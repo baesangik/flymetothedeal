@@ -23,7 +23,7 @@
 | `ftd/db.py` | SQLite 접근. flock 단일 writer, 원본 gzip 저장/복원 |
 | `ftd/adapter.py` | 어댑터 경계. `Route` / `RawCapture` / `PriceObs` / `CarrierAdapter` |
 | `ftd/jinair_adapter.py` | 정상 Playwright Chrome 세션, 한국발 일본 왕복 노선 발견/달력 수집 |
-| `ftd/jejuair_adapter.py` | 정상 Chrome 페이지 fetch, 제주항공 한국발 일본 왕복 노선/두 달 단위 달력 |
+| `ftd/jejuair_adapter.py` | 정상 Chrome 메인 예약 UI, 제주항공 한국발 일본 왕복 노선/달력 |
 | `ftd/runner.py` | 수집 러너와 재파싱, 미운항 카나리아 |
 | `ftd/collect_all.py` | 등록된 모든 항공사 어댑터를 순차 실행하는 진입점 |
 | `ftd/web.py` / `ftd/web.html` | 저장된 최신 가격을 읽기 전용으로 조회하는 FastAPI/API 화면 |
@@ -94,30 +94,27 @@ trip_type, point_of_sale, currency, price_kind
 ## 제주항공 왕복 어댑터
 
 `JejuAirAdapter`도 한국 POS/KRW의 한국→일본 왕복 달력을 수집한다. 기본값은
-화면 표시 시스템 Chrome과 `data/jejuair-browser/` 지속 프로필이다. 제주항공은
-Playwright의 별도 API request context에서 달력 POST를 보내면 403을 반환하지만,
-정상 Chrome 페이지 안의 `fetch`는 200을 반환하므로 브라우저 밖 우회 경로를
-두지 않는다.
+화면 표시 시스템 Chrome과 `data/jejuair-browser/` 지속 프로필이다. 메인 왕복
+예약 카드에서 출발지와 도착지를 실제로 클릭하고, 열린 달력의 다음 달 버튼을
+한 번씩 눌러 화면이 보낸 응답을 캡처한다. 브라우저 밖 요청이나 페이지 안에서
+직접 만든 `fetch` 요청은 사용하지 않는다.
 
-노선은 예약 화면의 공식 응답을 사용한다.
-
-```text
-selectDepartureStations.json                 1회
-selectArrivalStations.json?originAirport=... 한국 출발 공항별 1회
-```
-
-응답에 나오는 `SEL` 같은 광역 코드는 같은 `cityCode`의 실제 공항이 따로 있는지로
-판별해 제외한다. 각 출발 공항의 실제 일본 도착지만 Route로 만든다. 2026-09-09
-라이브 카나리아에서는 CJU/GMP/ICN/PUS 출발 38개 일본 노선을 확인했다.
+노선도 같은 예약 카드의 공항 선택 UI에서 읽는다. `서울(모든 공항)` 같은 광역
+선택지와 편도 전용 도착지를 제외하고, 각 한국 출발 공항을 클릭했을 때 일본
+탭에 활성화되는 도착지만 Route로 만든다. 2026-09-09 라이브 카나리아에서는
+CJU/GMP/ICN/PUS 출발 38개 일본 노선을 확인했다.
 
 달력 POST 한 번에는 O→D와 D→O가 함께 들어간다. 응답도 두 방향 행이 섞여
 있으므로 각 행의 origin/destination으로 `RT_OUT`/`RT_IN`을 가른다. 표시 총액은
 `fareAmount + taxesAndFeesAmount`이고, `lowestFareAmount`가 없으면서
 `noFlights=false`면 마감, `noFlights=true`면 명시적 미운항이다.
 
-응답 하나가 요청 월과 다음 월을 함께 주므로 180일 수집은 시작 월을 두 달씩
-옮긴다. 2026-09-09 기준 9월/11월/1월/3월 시작 4회면 충분하다. 응답에 이전 달
-말일이 하나 붙는 실측 사례가 있어 각 capture의 요청 날짜 범위로 잘라낸다.
+응답 하나가 보통 요청 월과 다음 월을 함께 주더라도 UI는 한 달씩 이동해야 한다.
+2026-09-09 CJU→KIX 실측에서는 최초 9월 요청과 10/11/12/1/2월 이동까지 총
+6회로 2027-03-07을 덮었다. 11월과 1월 이동은 정상 `data:{}` 응답이었고 다음
+월 응답에서 다시 두 달치가 왔다. 빈 성공 응답은 미운항으로 해석하지 않고 다음
+달로 계속 이동한다. 가격 데이터가 추가 범위를 덮은 응답만 서로 겹치지 않는
+날짜 범위로 보존하고, 파서가 마지막에 양방향의 모든 날짜가 있는지 검증한다.
 
 왕복 방향별 가격의 다구간 재사용도 실제 화면에서 확인했다. 같은 날짜/항공편의
 부산→오사카 117,300원과 오사카→인천 355,200원이 왕복 구성가격과 다구간
