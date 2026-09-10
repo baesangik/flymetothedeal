@@ -88,16 +88,67 @@ def test_satisfies_carrier_adapter_protocol_without_starting_browser(tmp_path):
     assert isinstance(adapter, CarrierAdapter)
 
 
-def test_180_days_needs_four_requests_because_one_response_covers_two_months():
-    # 실측: searchStartDate 하나가 그 달과 다음 달을 함께 준다
-    # (2026-09-01 -> 09-08..10-31, 2026-11-01 -> 11-01..12-31).
+def test_180_days_requests_one_month_at_a_time():
+    # 응답은 다음 달까지 덮어도, UI는 다음 달 버튼을 한 번씩 눌러
+    # 한 달 간격으로 요청한다.
     assert _calendar_search_months(date(2026, 9, 9), 180) == [
         date(2026, 9, 1),
+        date(2026, 10, 1),
         date(2026, 11, 1),
+        date(2026, 12, 1),
         date(2027, 1, 1),
-        date(2027, 3, 1),
+        date(2027, 2, 1),
     ]
     assert _window_for(date(2026, 9, 1)) == (date(2026, 9, 1), date(2026, 10, 31))
+
+
+def test_waits_for_site_calendar_loading_to_finish():
+    class Loading:
+        def __init__(self):
+            self.waited = None
+
+        def wait_for(self, **kwargs):
+            self.waited = kwargs
+
+    class Page:
+        def __init__(self):
+            self.loading = Loading()
+            self.selector = None
+
+        def locator(self, selector):
+            self.selector = selector
+            return self.loading
+
+    page = Page()
+    adapter = JejuAirAdapter(profile_dir=None, timeout_ms=12_345)
+
+    adapter._wait_calendar_loaded(page)
+
+    assert page.selector == ".lowfare-loading-overlay"
+    assert page.loading.waited == {"state": "hidden", "timeout": 12_345}
+
+
+def test_response_capture_keeps_actual_post_body_without_duplicate_field():
+    class Request:
+        post_data = "lowestFareCalendar=actual-wire-body"
+
+    class Response:
+        request = Request()
+        status = 200
+        headers = {"content-type": "application/json"}
+
+        @staticmethod
+        def body():
+            return b'{}'
+
+    adapter = JejuAirAdapter(profile_dir=None)
+
+    cap = adapter._response_capture(
+        Response(), "ICN", "KIX", date(2026, 9, 1), date(2026, 10, 31)
+    )
+
+    assert cap.request_body == "lowestFareCalendar=actual-wire-body"
+    assert cap.body == b'{}'
 
 
 def test_empty_success_response_is_explicit_no_result():

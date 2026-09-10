@@ -4,8 +4,8 @@
 왕복 예약 카드의 공항 선택창에서 발견하고, 가격은 날짜 레이어의 달력이 보낸
 ``searchlowestFareCalendar.json`` 응답을 그대로 캡처한다.
 
-한 응답이 두 달을 덮는다
-------------------------
+한 달씩 요청한다
+-------------------
 
 2026-09-10 실측(ICN->KIX)으로 확인한 응답 규칙이다.
 
@@ -24,11 +24,11 @@
   2027-01-01         2027-01-01 .. 2027-02-28   59
   =================  =========================  ====
 
-달력의 "다음 달" 화살표는 한 달씩만 움직이므로 그것만 누르면 두 달치를 받아놓고
-한 달만 쓰게 된다(요청이 정확히 두 배다). 그래서 **날짜를 두 달 뒤로 다시
-선택**한 뒤 화면이 스스로 재조회하게 한다. 진에어/트리니티와 같은 방식으로
-사이트 자체 함수(``searchlowestFareCalendar``)를 호출하며, 요청을 보내는 주체는
-실제 Chrome이다. 180일이면 노선당 4회로 끝난다.
+응답에는 다음 달까지 들어 있지만, 달력의 "다음 달" 화살표를 한 번씩 눌러
+**한 달 간격으로 요청**한다. 응답 도착은 화면 완료가 아니다. 사이트의
+``searchlowestFareCalendar``는 내부 1초 타이머에서 가격을 그린 뒤에야
+``.lowfare-loading-overlay``를 제거한다. 각 요청은 이 로딩 요소가 사라질 때까지
+다 기다린 뒤 다음 달로 이동한다. 요청을 보내는 주체는 실제 Chrome이다.
 
 localStorage 캐시
 -----------------
@@ -101,8 +101,10 @@ DEFAULT_PROFILE = Path(__file__).resolve().parent.parent / "data" / "jejuair-bro
 CALENDAR_DAYS = 180
 #: 메인 카드 클릭을 막는 지연 프로모션 팝업의 닫기 버튼("오늘 하루 보지 않기").
 PROMO_CLOSE = "#btn-close-nday"
-#: 응답 1회가 덮는 달 수. 그래서 검색 월도 이 간격으로 건너뛴다.
+#: 응답 1회가 덮는 달 수. 요청 간격은 이와 별개로 1개월이다.
 MONTHS_PER_RESPONSE = 2
+#: 사이트가 가격 렌더링을 끝낸 뒤 제거하는 로딩 오버레이.
+LOWFARE_LOADING = ".lowfare-loading-overlay"
 
 _IATA = re.compile(r"[A-Z]{3}\Z")
 _DATE_TIME = re.compile(r"(\d{4}-\d{2}-\d{2})T.*\Z")
@@ -137,7 +139,7 @@ def _window_for(search_start: date) -> tuple[date, date]:
 
 
 def _calendar_search_months(today: date, days: int = CALENDAR_DAYS) -> list[date]:
-    """방문할 검색 월. 응답 1회가 두 달을 덮으므로 두 달씩 건너뛴다."""
+    """방문할 검색 월. 다음 달 버튼을 한 번씩 눌러 한 달씩 이동한다."""
     if days <= 0:
         raise ValueError("calendar days는 양수여야 한다")
     horizon = today + timedelta(days=days - 1)
@@ -147,7 +149,7 @@ def _calendar_search_months(today: date, days: int = CALENDAR_DAYS) -> list[date
         months.append(search_month)
         if _window_for(search_month)[1] >= horizon:
             break
-        search_month = _add_months(search_month, MONTHS_PER_RESPONSE)
+        search_month = _add_months(search_month, 1)
     return months
 
 
@@ -341,7 +343,7 @@ class JejuAirAdapter(ChromeAdapter):
                 if index == 0:
                     response = self._select_route_and_wait(page, o, d)
                 else:
-                    response = self._reselect_month_and_wait(page, search_month)
+                    response = self._next_month_and_wait(page)
             except (PlaywrightError, PlaywrightTimeoutError, AdapterError) as exc:
                 start = search_month if covered_to is None else covered_to + timedelta(days=1)
                 captures.append(
@@ -414,52 +416,36 @@ class JejuAirAdapter(ChromeAdapter):
         ) as response_info:
             self._click_station(page, "ARR", d)
         response = response_info.value
-        page.locator(
-            ".flatpickr-calendar:visible .flatpickr-next-month"
-        ).wait_for(state="visible", timeout=self.timeout_ms)
+        self._wait_calendar_loaded(page)
         return response
 
-    def _reselect_month_and_wait(self, page: Page, search_month: date):
-        """날짜를 ``search_month``로 다시 선택하고 화면이 재조회하게 한다.
-
-        달력의 "다음 달" 화살표는 한 달씩만 움직이므로 두 달치를 받아놓고 한 달만
-        쓰게 된다. 사이트의 ``searchlowestFareCalendar``는 요청 월을 **달력이 지금
-        보여주는 첫 달**(``.yearMonthContainer`` 첫 항목)에서 읽으므로, 날짜를
-        목표 월로 옮긴 뒤 사이트 자체 함수를 부른다. 요청을 보내는 것은 실제
-        Chrome이다.
-        """
+    def _next_month_and_wait(self, page: Page):
+        """다음 달로 한 번 이동하고 가격 렌더링 완료까지 기다린다."""
+        next_month = page.locator(
+            ".flatpickr-calendar:visible .flatpickr-next-month"
+        )
+        if next_month.count() != 1:
+            raise AdapterError("제주항공 달력 다음 달 버튼 구조가 바뀌었다")
         with page.expect_response(
             lambda response: response.url == CALENDAR_URL,
             timeout=self.timeout_ms,
         ) as response_info:
-            shown = page.evaluate(
-                """target => {
-                     if (typeof searchlowestFareCalendar !== 'function') {
-                       throw new Error('searchlowestFareCalendar가 없다');
-                     }
-                     const boxes = document.querySelectorAll('.yearMonthContainer');
-                     if (!boxes.length) throw new Error('yearMonthContainer가 없다');
-                     const wrapper = boxes[0].closest('.flatpickr-wrapper');
-                     const input = wrapper && wrapper.querySelector('input.flatpickr-input');
-                     const fp = input && input._flatpickr;
-                     if (!fp) throw new Error('flatpickr 인스턴스를 찾지 못했다');
-                     fp.jumpToDate(target, false);
-                     fp.redraw();
-                     const box = document.querySelectorAll('.yearMonthContainer')[0];
-                     const year = box.querySelector('.year').textContent.trim();
-                     const month = box.querySelector('.month').textContent.trim();
-                     const shown = year + '-' + month.padStart(2, '0') + '-01';
-                     if (shown !== target) return shown;
-                     searchlowestFareCalendar('DEP');
-                     return shown;
-                   }""",
-                search_month.isoformat(),
-            )
-            if shown != search_month.isoformat():
-                raise AdapterError(
-                    f"제주항공 달력을 {search_month}로 옮기지 못했다(표시={shown})"
-                )
-        return response_info.value
+            next_month.click()
+        response = response_info.value
+        self._wait_calendar_loaded(page)
+        return response
+
+    def _wait_calendar_loaded(self, page: Page) -> None:
+        """사이트가 응답을 가격으로 그린 후 로딩을 풀 때까지 기다린다.
+
+        ``searchlowestFareCalendar``는 AJAX ``complete``로 끝나지 않고 1초
+        간격 타이머에서 ``drawlowestFare``를 호출한 뒤 이 오버레이를
+        제거한다. 응답만 기다리면 다음 월 조작이 먼저 들어가 가격이
+        표시되지 않을 수 있다.
+        """
+        page.locator(LOWFARE_LOADING).wait_for(
+            state="hidden", timeout=self.timeout_ms
+        )
 
     @staticmethod
     def _request_search_start(response) -> date:
@@ -497,30 +483,33 @@ class JejuAirAdapter(ChromeAdapter):
         return "data" if isinstance(markets, list) and markets else "invalid"
 
     def _capture_common(
-        self, o: str, d: str, date_from: date, date_to: date
+        self, o: str, d: str, date_from: date, date_to: date,
+        *, request_body: str | None = None,
     ) -> dict:
         return capture_fields(
             self, endpoint="calendar_rt", request_url=CALENDAR_URL,
             request_method="POST", o=o, d=d,
             date_from=date_from, date_to=date_to,
+            request_body=request_body,
         )
 
     def _response_capture(self, response, o: str, d: str,
                           date_from: date, date_to: date) -> RawCapture:
-        common = self._capture_common(o, d, date_from, date_to)
+        common = self._capture_common(
+            o, d, date_from, date_to,
+            request_body=response.request.post_data,
+        )
         try:
             body = response.body()
         except PlaywrightError as exc:
             return RawCapture(
                 **common,
-                request_body=response.request.post_data,
                 http_status=response.status,
                 content_type=response.headers.get("content-type"),
                 transport_error=f"응답 본문 읽기 실패: {type(exc).__name__}: {exc}",
             )
         return RawCapture(
             **common,
-            request_body=response.request.post_data,
             http_status=response.status,
             content_type=response.headers.get("content-type"),
             body=body,
