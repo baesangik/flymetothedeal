@@ -11,7 +11,7 @@ import pytest
 from ftd import db
 from ftd.adapter import RawCapture
 from ftd.jinair_adapter import JinAirAdapter
-from ftd.web import create_app
+from ftd.web import CARRIER_NAMES, create_app
 
 RAW = Path(__file__).parent / "fixtures" / "raw"
 OUT = RAW / "jinair_icnkix_rt_20260909.json"
@@ -31,6 +31,13 @@ class _ASGIClient:
                 return await client.get(path, **kwargs)
 
         return asyncio.run(request())
+
+
+def test_carrier_names_include_registered_adapters():
+    assert CARRIER_NAMES == {
+        "LJ": "진에어",
+        "7C": "제주항공",
+    }
 
 
 def _capture(path: Path, *, inbound: bool = False) -> RawCapture:
