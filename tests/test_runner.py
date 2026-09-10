@@ -14,7 +14,7 @@ from dataclasses import replace
 import pytest
 
 from ftd import db, runner
-from ftd.adapter import NoServiceError, ParseError, RawCapture, Route
+from ftd.adapter import AdapterError, NoServiceError, ParseError, RawCapture, Route
 from ftd.browser import BotChallengeError
 from tests.conftest import bodyless_capture
 
@@ -69,6 +69,56 @@ def test_no_service_is_recorded_as_not_operating(conn):
 
     snap = conn.execute("SELECT * FROM route_snapshot").fetchone()
     assert snap["is_operating"] == 0 and snap["n_dates"] == 0
+
+
+def test_no_service_records_every_direction_the_capture_covers(conn):
+    """한 응답이 왕복 두 방향을 덮으면 미운항도 두 방향 모두의 관측이다.
+
+    제주항공/트리니티는 응답 1건에 O->D와 D->O 달력이 함께 온다. 파싱이 성공한
+    날에는 방향별로 snapshot이 두 줄 남으므로, 미운항인 날에만 요청 방향 한 줄만
+    남기면 같은 노선의 관측 축이 날마다 달라진다.
+    """
+
+    class Bidirectional(_Adapter):
+        def capture_directions(self, cap):
+            return [
+                (cap.req_origin, cap.req_destination),
+                (cap.req_destination, cap.req_origin),
+            ]
+
+    summary = runner.collect(
+        conn, Bidirectional(NoServiceError("조회 결과 없음")), spacing=0
+    )
+
+    assert summary["no_service"] == 1
+    snapshots = conn.execute(
+        "SELECT origin, destination, is_operating, n_dates FROM route_snapshot "
+        "ORDER BY origin, destination"
+    ).fetchall()
+    assert [tuple(row) for row in snapshots] == [
+        ("ICN", "KIX", 0, 0),
+        ("KIX", "ICN", 0, 0),
+    ]
+
+
+def test_capture_directions_is_optional_and_defaults_to_the_requested_direction(conn):
+    runner.collect(conn, _Adapter(NoServiceError("판매 없음")), spacing=0)
+
+    snapshots = conn.execute(
+        "SELECT origin, destination FROM route_snapshot"
+    ).fetchall()
+    assert [tuple(row) for row in snapshots] == [("ICN", "KIX")]
+
+
+def test_broken_capture_directions_hook_fails_closed(conn):
+    """방향 목록이 깨지면 조용히 요청 방향으로 되돌아가지 않는다."""
+
+    class Broken(_Adapter):
+        def capture_directions(self, cap):
+            return []
+
+    with pytest.raises(AdapterError):
+        runner.collect(conn, Broken(NoServiceError("판매 없음")), spacing=0)
 
 
 def test_canary_aborts_when_too_many_routes_look_unserved(conn):

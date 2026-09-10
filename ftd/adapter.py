@@ -209,3 +209,15 @@ class CarrierAdapter(Protocol):
         판정할 근거가 없으면 :class:`ParseError`다. 헷갈리면 ParseError로 던져라.
         """
         ...
+
+    # 선택 메서드(``airport_rows``와 같이 Protocol 필수 항목은 아니다).
+    #
+    # ``capture_directions(cap) -> list[tuple[str, str]]``
+    #     이 capture 1건이 실제로 덮는 구간 방향. 러너는 :class:`NoServiceError`
+    #     때 이 방향들에 ``route_snapshot(is_operating=0)``을 남긴다. 구현하지
+    #     않으면 요청 방향 ``(req_origin, req_destination)`` 하나로 본다.
+    #
+    #     한 응답에 왕복 두 방향이 함께 오는 항공사(제주항공, 트리니티)는 반드시
+    #     구현한다. 성공했을 때는 파싱된 행의 실제 방향으로 양방향 snapshot이
+    #     남는데, 미운항일 때만 요청 방향 하나만 남으면 같은 노선의 관측 축이
+    #     날마다 달라진다.

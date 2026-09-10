@@ -325,6 +325,17 @@ class TrinityAirwaysAdapter:
                 )
             ]
 
+    def capture_directions(self, cap: RawCapture) -> list[tuple[str, str]]:
+        """이 capture 1건은 왕복 두 방향을 함께 덮는다.
+
+        응답의 ``OW`` 맵이 ``O->D``, ``RT`` 맵이 ``D->O``다. 그래서
+        "모든 달력 행이 비운항"이라는 판정도 두 방향 모두에 대한 관측이다.
+        """
+        return [
+            (cap.req_origin, cap.req_destination),
+            (cap.req_destination, cap.req_origin),
+        ]
+
     def parse(self, cap: RawCapture) -> list[PriceObs]:
         if cap.body is None:
             raise ParseError("본문 없는 capture는 파싱할 수 없다")

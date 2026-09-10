@@ -184,3 +184,30 @@ def test_runner_keeps_one_capture_and_snapshots_both_directions(conn):
         ("ICN", "KIX", 200, 197),
         ("KIX", "ICN", 200, 199),
     ]
+
+
+def test_all_non_operating_is_recorded_in_both_directions(conn):
+    """OW/RT 맵이 한 응답에 함께 오므로 비운항 판정도 두 방향의 관측이다."""
+    payload = json.loads(CALENDAR.read_bytes())
+    for direction in ("OW", "RT"):
+        for key, raw in payload[direction].items():
+            fields = raw.split("|")
+            fields[5] = "N"
+            payload[direction][key] = "|".join(fields)
+    no_service = replace(_capture(), body=json.dumps(payload).encode())
+
+    class Grounded(_SavedRoundTrip):
+        def fetch(self, o, d, trip_type, pos):
+            return [no_service]
+
+    summary = runner.collect(conn, Grounded(profile_dir=None), trip_type="RT", spacing=0)
+
+    assert summary["no_service"] == 1 and summary["rows"] == 0
+    snapshots = conn.execute(
+        "SELECT origin, destination, is_operating FROM route_snapshot "
+        "ORDER BY origin, destination"
+    ).fetchall()
+    assert [tuple(row) for row in snapshots] == [
+        ("ICN", "KIX", 0),
+        ("KIX", "ICN", 0),
+    ]

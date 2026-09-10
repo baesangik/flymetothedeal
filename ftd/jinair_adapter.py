@@ -44,6 +44,7 @@ KIX->ICN 귀국 달력은 2027-03-09까지) 뒤로 넘친 날짜는 버리지 �
 from __future__ import annotations
 
 import json
+import logging
 import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -83,6 +84,17 @@ CALENDAR_DAYS = 180
 CALENDAR_EDGE_SLACK_DAYS = 7
 
 _DATE_KEY = re.compile(r"\d{8}\Z")
+
+log = logging.getLogger("ftd.jinair")
+
+#: 상단 고정 공지 티커. 2026-09-10 실측: ``position: fixed``, ``z-index: 105``,
+#: body 직속, 화면 맨 위 40px을 덮는다. 사이트 자체 닫기 버튼의 onclick이
+#: ``hideTopNotice()``다.
+TOP_NOTICE = "#topNotice"
+#: 공항 선택 레이어. 처음 열 때 DOM에 생기고 그다음부터는 ``show`` 클래스로
+#: 토글된다. 열려 있는 동안 ``position: fixed``, ``z-index: 100``으로 **화면
+#: 전체**를 덮는다.
+AIRPORT_LAYER = "#layer--select-airport-layer"
 
 __all__ = [
     "BotChallengeError",
@@ -189,14 +201,59 @@ class JinAirAdapter:
             raise AdapterError("왕복 출발지/도착지 버튼 구조가 바뀌었다")
         return self._visible(origins), self._visible(destinations)
 
+    def _dismiss_top_notice(self, page: Page) -> None:
+        """상단 고정 공지 티커를 닫는다.
+
+        ``#topNotice``는 body 직속 ``position: fixed`` 바(z-index 105)라서,
+        Playwright가 버튼을 화면 안으로 스크롤한 결과 버튼이 그 40px 아래로
+        들어가면 클릭을 가로챈다. 2026-09-10 수집 실패 로그의 그 문장이다::
+
+            <u>국내선 유류할증료 안내 (2026년 10월)</u> from
+            <div id="topNotice" ...> subtree intercepts pointer events
+
+        z-index가 공항 레이어(100)보다 높아서 레이어를 열어도 그대로 남는다.
+        사이트가 그 바를 닫는 함수(``hideTopNotice()``)를 닫기 버튼에 달아두었고,
+        그 버튼 위에는 아무것도 없으므로 버튼을 그대로 누른다.
+
+        닫기에 실패해도 수집을 중단하지는 않는다. 티커는 화면 맨 위만 가리므로
+        클릭이 그대로 되는 경우가 많고, 노선 탐색이 끝내 실패하면 러너가 최근
+        수집 기록으로 이어간다(:func:`ftd.runner.discover_routes`).
+        """
+        notice = page.locator(TOP_NOTICE)
+        if not notice.count() or not notice.is_visible():
+            return
+        close_button = notice.locator("button[onclick^='hideTopNotice']")
+        if close_button.count() != 1:
+            log.warning("진에어 상단 공지 티커 닫기 버튼 구조가 바뀌었다(%s)", TOP_NOTICE)
+            return
+        try:
+            close_button.click(timeout=5_000)
+            notice.wait_for(state="hidden", timeout=5_000)
+        except (PlaywrightError, PlaywrightTimeoutError) as exc:
+            log.warning("진에어 상단 공지 티커를 닫지 못했다: %s", exc)
+
     def _open_airport_layer(self, button, page: Page):
-        layer = page.locator("#layer--select-airport-layer")
+        """공항 선택 레이어를 연다.
+
+        레이어는 열려 있는 동안 화면 전체를 덮는 fixed 요소다. 그래서 이미 열린
+        상태에서 그 아래의 출발지/도착지 버튼을 누르면 레이어 자신이 클릭을
+        가로채고, 30초를 기다리다 죽는다(2026-09-10 실패 로그). 열려 있으면
+        누르지 말고 먼저 닫는다. 어느 필드를 위한 레이어인지 알 수 없으므로
+        그대로 재사용하지 않는다.
+        """
+        layer = page.locator(AIRPORT_LAYER)
+        if layer.count() and layer.is_visible():
+            self._close_airport_layer(layer)
+        self._dismiss_top_notice(page)
         button.click()
         try:
             layer.wait_for(state="visible", timeout=2_000)
         except PlaywrightTimeoutError:
-            # 진에어 UI는 첫 클릭이 포커스만 주는 경우가 있다.
-            button.click()
+            # 진에어 UI는 첫 클릭이 포커스만 주는 경우가 있다. 다만 그 사이에
+            # 레이어가 늦게 떴다면 두 번째 클릭은 레이어가 가로챈다. 아직 닫혀
+            # 있을 때만 다시 누른다.
+            if not layer.is_visible():
+                button.click()
             layer.wait_for(state="visible", timeout=self.timeout_ms)
         self._session.assert_no_challenge("진에어")
         return layer

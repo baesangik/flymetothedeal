@@ -20,7 +20,14 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 
 from ftd import db
-from ftd.adapter import CarrierAdapter, NoServiceError, ParseError, Route
+from ftd.adapter import (
+    AdapterError,
+    CarrierAdapter,
+    NoServiceError,
+    ParseError,
+    RawCapture,
+    Route,
+)
 from ftd.browser import BotChallengeError
 
 log = logging.getLogger("ftd.runner")
@@ -66,6 +73,31 @@ def _commit_rows(conn: sqlite3.Connection, capture_id: str, observed_at: str,
         conn.execute("ROLLBACK")
         raise
     return n
+
+
+def capture_directions(adapter: CarrierAdapter, cap: RawCapture) -> list[tuple[str, str]]:
+    """capture 1건이 덮는 실제 구간 방향들.
+
+    한 응답에 왕복 두 방향이 함께 오는 항공사가 있다(제주항공의 ``tripRoute``
+    2구간, 트리니티의 ``OW``/``RT`` 맵). 그런 어댑터는 선택 메서드
+    ``capture_directions``로 그 사실을 알린다. 없으면 요청 방향 하나다.
+    """
+    hook = getattr(adapter, "capture_directions", None)
+    if not callable(hook):
+        return [(cap.req_origin, cap.req_destination)]
+    directions: list[tuple[str, str]] = []
+    for item in hook(cap):
+        pair = tuple(item)
+        if len(pair) != 2 or not all(isinstance(code, str) and code for code in pair):
+            raise AdapterError(
+                f"{adapter.carrier} capture_directions가 (origin, destination) 쌍이 "
+                f"아닌 값을 냈다: {item!r}"
+            )
+        if pair not in directions:
+            directions.append(pair)
+    if not directions:
+        raise AdapterError(f"{adapter.carrier} capture_directions가 빈 목록을 냈다")
+    return directions
 
 
 def _insert_route_snapshots(conn: sqlite3.Connection, capture_id: str,
@@ -118,9 +150,13 @@ def collect_route(conn: sqlite3.Connection, adapter: CarrierAdapter, run_id: str
         except NoServiceError as e:
             had_no_service = True
             res.error = str(e)
-            db.insert_route_snapshot(conn, capture_id, cap.captured_at,
-                                     adapter.carrier, cap.req_origin,
-                                     cap.req_destination, [])
+            # 이 capture가 덮는 방향 전부에 남긴다. 한 응답이 왕복 두 방향을
+            # 함께 덮는데 요청 방향만 남기면, 성공한 날에는 양방향 snapshot이
+            # 있고 미운항인 날에는 한 방향만 있어 관측 축이 어긋난다.
+            for snap_origin, snap_destination in capture_directions(adapter, cap):
+                db.insert_route_snapshot(conn, capture_id, cap.captured_at,
+                                         adapter.carrier, snap_origin,
+                                         snap_destination, [])
             log.info("%s %s->%s 미운항(항공사 응답): %s",
                      adapter.carrier, origin, destination, e)
             continue

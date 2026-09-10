@@ -282,6 +282,30 @@ def test_runner_keeps_one_raw_capture_but_snapshots_both_directions(conn):
     ]
 
 
+def test_empty_month_is_recorded_as_not_operating_in_both_directions(conn):
+    """``data={}``는 요청한 왕복 두 구간 모두에 대한 "결과 없음"이다."""
+    empty = replace(
+        _capture(),
+        body=json.dumps({"code": "0000", "message": "SUCCESS", "data": {}}).encode(),
+    )
+
+    class Empty(_SavedRoundTrip):
+        def fetch(self, o, d, trip_type, pos):
+            return [empty]
+
+    summary = runner.collect(conn, Empty(profile_dir=None), trip_type="RT", spacing=0)
+
+    assert summary["no_service"] == 1 and summary["rows"] == 0
+    snapshots = conn.execute(
+        "SELECT origin, destination, is_operating FROM route_snapshot "
+        "ORDER BY origin, destination"
+    ).fetchall()
+    assert [tuple(row) for row in snapshots] == [
+        ("ICN", "KIX", 0),
+        ("KIX", "ICN", 0),
+    ]
+
+
 def test_one_no_service_month_does_not_hide_later_operating_month(conn):
     payload = json.loads(CALENDAR.read_bytes())
     for item in payload["data"]["lowfares"]["lowFareDateMarkets"]:

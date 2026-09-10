@@ -603,6 +603,20 @@ class JejuAirAdapter:
             transport_error=error,
         )
 
+    def capture_directions(self, cap: RawCapture) -> list[tuple[str, str]]:
+        """이 capture 1건은 왕복 두 방향을 함께 덮는다.
+
+        POST 본문의 ``tripRoute``가 ``O->D``와 ``D->O`` 두 구간이고
+        (:meth:`_validate_request_body`가 그것을 강제한다), 응답도 두 방향의
+        달력을 함께 준다. 그러므로 ``data={}`` 같은 "조회 결과 없음"도 두 방향
+        모두에 대한 관측이다. 러너가 요청 방향에만 ``is_operating=0``을 남기면,
+        파는 날에는 양방향 snapshot이 있고 안 파는 날에는 한 방향만 남는다.
+        """
+        return [
+            (cap.req_origin, cap.req_destination),
+            (cap.req_destination, cap.req_origin),
+        ]
+
     # ------------------------------------------------------------------
     # 순수 parse
     # ------------------------------------------------------------------
