@@ -12,6 +12,7 @@ from ftd import db, runner
 from ftd.adapter import CarrierAdapter
 from ftd.jejuair_adapter import JejuAirAdapter
 from ftd.jinair_adapter import JinAirAdapter
+from ftd.trinity_adapter import TrinityAirwaysAdapter
 
 log = logging.getLogger("ftd.collect_all")
 
@@ -30,6 +31,7 @@ class AdapterSpec:
 ADAPTERS = (
     AdapterSpec("진에어", JinAirAdapter, "RT", "KOR"),
     AdapterSpec("제주항공", JejuAirAdapter, "RT", "KOR"),
+    AdapterSpec("트리니티항공", TrinityAirwaysAdapter, "RT", "KOR"),
 )
 
 

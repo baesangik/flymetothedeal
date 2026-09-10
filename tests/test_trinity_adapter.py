@@ -1,0 +1,186 @@
+"""트리니티항공 일반 Chrome에서 직접 저장한 왕복 달력 응답으로 검증한다."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from ftd import runner
+from ftd.adapter import (
+    CarrierAdapter,
+    NoServiceError,
+    NonIntegerAmountError,
+    ParseError,
+    RawCapture,
+    Route,
+)
+from ftd.trinity_adapter import TrinityAirwaysAdapter, UnsupportedRequest
+
+RAW = Path(__file__).parent / "fixtures" / "raw"
+CALENDAR = RAW / "trinity_icnkix_rt_20260910.json"
+
+
+def _capture() -> RawCapture:
+    return RawCapture(
+        carrier="TW",
+        endpoint="calendar_rt",
+        captured_at="2026-09-10T01:00:00Z",
+        request_url=(
+            "https://www.trinityairways.com/ajax/booking/getLowestFare"
+        ),
+        request_method="POST",
+        request_body=(
+            "tripType=RT&bookingType=HI&currency=KRW&depAirport=ICN&"
+            "arrAirport=KIX&baseDeptAirportCode=ICN"
+        ),
+        req_origin="ICN",
+        req_destination="KIX",
+        req_trip_type="RT",
+        req_pos="KOR",
+        req_currency="KRW",
+        req_date_from="2026-09-10",
+        req_date_to="2027-03-28",
+        parser_version=TrinityAirwaysAdapter.parser_version,
+        http_status=200,
+        content_type="application/json",
+        body=CALENDAR.read_bytes(),
+    )
+
+
+def test_satisfies_carrier_adapter_protocol_without_starting_browser(tmp_path):
+    adapter = TrinityAirwaysAdapter(profile_dir=tmp_path / "profile")
+    assert isinstance(adapter, CarrierAdapter)
+
+
+def test_parse_real_response_splits_directions_and_uses_tax_inclusive_total():
+    rows = TrinityAirwaysAdapter(profile_dir=None).parse(_capture())
+
+    assert len(rows) == 400
+    assert {row.trip_type for row in rows} == {"RT_OUT", "RT_IN"}
+    assert {(row.origin, row.destination, row.trip_type) for row in rows} == {
+        ("ICN", "KIX", "RT_OUT"),
+        ("KIX", "ICN", "RT_IN"),
+    }
+    assert min(row.travel_date for row in rows) == "2026-09-10"
+    assert max(row.travel_date for row in rows) == "2027-03-28"
+    assert all(row.pair_date is None and row.itinerary_key is None for row in rows)
+
+    by_key = {(row.origin, row.travel_date): row for row in rows}
+    outgoing = by_key[("ICN", "2026-09-15")]
+    incoming = by_key[("KIX", "2026-09-22")]
+    assert outgoing.amount == 95_200
+    assert outgoing.extras["fareAmount"] == 35_000
+    assert outgoing.extras["fareType"] == "EventFare"
+    assert incoming.amount == 118_730
+
+
+def test_real_response_preserves_sold_out_and_non_operating_days_as_null():
+    rows = TrinityAirwaysAdapter(profile_dir=None).parse(_capture())
+    by_key = {(row.origin, row.travel_date): row for row in rows}
+
+    sold_out = by_key[("ICN", "2026-09-23")]
+    non_operating = by_key[("ICN", "2027-03-28")]
+    assert sold_out.amount is None
+    assert sold_out.extras["soldOut"] is True
+    assert sold_out.extras["flightOperating"] is True
+    assert non_operating.amount is None
+    assert non_operating.extras["flightOperating"] is False
+
+
+def test_explicit_all_non_operating_is_no_service():
+    payload = json.loads(CALENDAR.read_bytes())
+    for direction in ("OW", "RT"):
+        for key, raw in payload[direction].items():
+            fields = raw.split("|")
+            fields[5] = "N"
+            payload[direction][key] = "|".join(fields)
+    cap = replace(_capture(), body=json.dumps(payload).encode())
+
+    with pytest.raises(NoServiceError, match="모든 달력 행"):
+        TrinityAirwaysAdapter(profile_dir=None).parse(cap)
+
+
+def test_sale_paused_is_observed_as_null_not_no_service():
+    payload = json.loads(CALENDAR.read_bytes())
+    payload["routeSaleYnMap"] = {"ICN_KIX": "N", "KIX_ICN": "N"}
+    cap = replace(_capture(), body=json.dumps(payload).encode())
+
+    rows = TrinityAirwaysAdapter(profile_dir=None).parse(cap)
+    assert len(rows) == 400
+    assert all(row.amount is None for row in rows)
+    assert all(row.extras["routeSaleYn"] == "N" for row in rows)
+
+
+def test_wire_direction_alias_fails_closed():
+    payload = json.loads(CALENDAR.read_bytes())
+    key = next(iter(payload["OW"]))
+    fields = payload["OW"][key].split("|")
+    fields[1] = "SEL"
+    payload["OW"][key] = "|".join(fields)
+    cap = replace(_capture(), body=json.dumps(payload).encode())
+
+    with pytest.raises(ParseError, match="req != wire"):
+        TrinityAirwaysAdapter(profile_dir=None).parse(cap)
+
+
+def test_non_integer_total_in_mutated_real_response_fails_closed():
+    payload = json.loads(CALENDAR.read_bytes())
+    key = next(iter(payload["OW"]))
+    fields = payload["OW"][key].split("|")
+    fields[8] = "95200.5"
+    payload["OW"][key] = "|".join(fields)
+    cap = replace(_capture(), body=json.dumps(payload).encode())
+
+    with pytest.raises(NonIntegerAmountError):
+        TrinityAirwaysAdapter(profile_dir=None).parse(cap)
+
+
+def test_missing_date_fails_closed():
+    payload = json.loads(CALENDAR.read_bytes())
+    payload["OW"].pop("20260915")
+    cap = replace(_capture(), body=json.dumps(payload).encode())
+
+    with pytest.raises(ParseError, match="날짜 범위 불완전"):
+        TrinityAirwaysAdapter(profile_dir=None).parse(cap)
+
+
+@pytest.mark.parametrize("trip_type,pos", [("OW", "KOR"), ("RT", "JPN")])
+def test_out_of_scope_requests_stop_before_browser(trip_type, pos, tmp_path):
+    adapter = TrinityAirwaysAdapter(profile_dir=tmp_path / "unused")
+    with pytest.raises(UnsupportedRequest):
+        adapter.fetch("ICN", "KIX", trip_type, pos)
+
+
+class _SavedRoundTrip(TrinityAirwaysAdapter):
+    def routes(self):
+        return [Route("TW", "ICN", "KIX")]
+
+    def airport_rows(self):
+        return [
+            {"iata": "ICN", "name": "서울/인천", "country": "KR"},
+            {"iata": "KIX", "name": "오사카/간사이", "country": "JP"},
+        ]
+
+    def fetch(self, o, d, trip_type, pos):
+        return [_capture()]
+
+
+def test_runner_keeps_one_capture_and_snapshots_both_directions(conn):
+    summary = runner.collect(
+        conn, _SavedRoundTrip(profile_dir=None), trip_type="RT", spacing=0
+    )
+
+    assert summary["captures"] == 1
+    assert summary["rows"] == 400
+    assert conn.execute("SELECT count(*) FROM raw_capture").fetchone()[0] == 1
+    snapshots = conn.execute(
+        "SELECT origin, destination, n_dates, n_priced "
+        "FROM route_snapshot ORDER BY origin, destination"
+    ).fetchall()
+    assert [tuple(row) for row in snapshots] == [
+        ("ICN", "KIX", 200, 197),
+        ("KIX", "ICN", 200, 199),
+    ]
