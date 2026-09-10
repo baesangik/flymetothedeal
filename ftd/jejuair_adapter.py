@@ -1,60 +1,77 @@
 """제주항공 한국발 일본 왕복 달력 어댑터.
 
-정상적인 화면 표시 Chrome을 먼저 띄우고 Playwright가 CDP로 연결한다. 노선은
-메인 왕복 예약 카드의 공항 선택창에서 발견하고, 가격은 출발지/도착지를 실제로
-선택한 뒤 달력의 다음 달 버튼을 누르면서 화면이 보낸 응답을 캡처한다.
+화면 표시 일반 Chrome을 띄우고 CDP로 연결한다(:mod:`ftd.browser`). 노선은 메인
+왕복 예약 카드의 공항 선택창에서 발견하고, 가격은 날짜 레이어의 달력이 보낸
+``searchlowestFareCalendar.json`` 응답을 그대로 캡처한다.
 
-2026-09-09 실제 Chrome 예약 화면에서 확인한 흐름은 다음과 같다.
+한 응답이 두 달을 덮는다
+------------------------
 
-* 하단의 별도 "최저가 달력"이 아니라 메인 예약 폼의 날짜 달력을 사용한다.
-* 날짜 달력은 ``searchlowestFareCalendar.json`` POST 한 번에 왕복 두 방향을
-  함께 보낸다. ``tripRoute``에는 O->D와 D->O가 각각 한 항목씩 들어간다.
-* 응답의 ``data.lowfares.lowFareDateMarkets``에도 두 방향 행이 섞여 있으므로
-  배열 위치가 아니라 각 행의 origin/destination으로 RT_OUT/RT_IN을 가른다.
-* 달력에는 두 달이 보이지만 UI의 월 이동은 반드시 한 달씩이다. 2026-09-09
-  CJU->KIX 실측에서는 9월 최초 요청 뒤 10/11/12/1/2월 버튼 이동까지 총 6회로
-  2027-03-07을 덮었다. 이 중 11월과 1월 응답은 정상 ``data:{}``였고 다음 월
-  응답이 다시 두 달을 채웠다. 그러므로 빈 성공 응답은 미운항으로 해석하지 않고
-  UI 이동만 계속하며, 실제 lowfares가 추가 범위를 덮을 때만 capture로 돌려준다.
-* 응답 경계 밖 행(실측상 이전 달 말일이 하나 붙기도 함)과 앞 응답과 겹친 날짜는
-  capture의 req_date_from/req_date_to로 잘라낸다. 마지막에는 양방향 180일이 모두
-  채워졌는지 파서가 검증한다.
-* ``lowestFareAmount``가 있으면 표시 총액은 fareAmount + taxesAndFeesAmount다.
-  필드가 없고 noFlights=false면 화면의 "마감", noFlights=true면 명시적 미운항이다.
-* 부산->오사카(7C1351, 117,300원)와 오사카->인천(7C1308, 355,200원)을 각각
-  왕복 조회의 방향별 구성가격으로 얻은 뒤 같은 날짜의 다구간으로 조회했을 때
-  항공편/잔여석/구간가가 같았고 총액도 472,500원으로 정확히 합산됐다. 따라서
-  제주항공의 왕복 방향별 달력 행은 다구간 후보 간선으로 보존한다. 다만 달력은
-  조회 시점에 변할 수 있으므로 실제 구매가는 availability 재검증 대상이다.
+2026-09-10 실측(ICN->KIX)으로 확인한 응답 규칙이다.
+
+* 요청 본문의 ``searchStartDate``는 **달력이 지금 보여주는 첫 달의 1일**이다.
+* 응답은 ``[max(searchStartDate, 오늘-2일) .. searchStartDate 다음 달의 말일]``을
+  덮는다. 방향(O->D, D->O) 두 개가 한 응답에 함께 온다.
+* 창 앞쪽에 며칠이 더 붙어 오기도 한다(실측: ``2027-01-01`` 응답에 ``2026-12-31``
+  이 하나 붙었다). 그 날짜는 앞 capture가 이미 덮었으므로 파서가 버린다. 반대로
+  창 뒤로 넘치는 건 본 적이 없어서 fail-closed 대상이다.
+
+  =================  =========================  ====
+  searchStartDate    응답 범위(ICN->KIX)        일수
+  =================  =========================  ====
+  2026-09-01         2026-09-08 .. 2026-10-31   54
+  2026-11-01         2026-11-01 .. 2026-12-31   61
+  2027-01-01         2027-01-01 .. 2027-02-28   59
+  =================  =========================  ====
+
+달력의 "다음 달" 화살표는 한 달씩만 움직이므로 그것만 누르면 두 달치를 받아놓고
+한 달만 쓰게 된다(요청이 정확히 두 배다). 그래서 **날짜를 두 달 뒤로 다시
+선택**한 뒤 화면이 스스로 재조회하게 한다. 진에어/트리니티와 같은 방식으로
+사이트 자체 함수(``searchlowestFareCalendar``)를 호출하며, 요청을 보내는 주체는
+실제 Chrome이다. 180일이면 노선당 4회로 끝난다.
+
+localStorage 캐시
+-----------------
+
+사이트는 응답을 ``lowfareCalendar_<pax>_<searchStartDate>_<O>_<D>/...`` 키로
+localStorage에 60분간 캐시하고, **캐시가 있으면 요청 자체를 보내지 않는다**
+(``airport.js``의 ``getLocalStorageWithExpireTime`` 분기). 프로필이 지속되므로
+노선 사이/실행 사이에 캐시가 남아 응답을 영영 기다리게 된다. 매 요청 전에
+그 키들을 지운다.
+
+캡처 창의 근거
+--------------
+
+``req_date_from``/``req_date_to``는 루프 카운터가 아니라 **실제 POST 본문의
+``searchStartDate``** 에서 만든다(``S`` .. ``S+1개월의 말일``). 파서는 그 창을
+응답과 대조하므로, fetch가 창을 잘못 상상해도 raw에 거짓 창이 박히는 일이 없다.
+
+빈 응답
+-------
+
+``code:"0000"`` 인데 ``data:{}`` 인 응답은 사이트 자체 주석이 "조회 결과가 없으면
+data.data가 빈 객체({})로 내려온다"고 적어둔 명시적 결과 없음이다. 이 경우도 raw로
+저장하고 파서가 :class:`NoServiceError`를 던진다(러너가 ``is_operating=0``으로
+기록하고 계속). 저장하지 않으면 나중에 왜 비었는지 조사할 방법이 없다.
 
 한 데이터 응답에 양방향이 들어가도 raw_capture는 응답 1회당 1행 원칙을 지킨다.
-UI가 월 이동 확인용으로 돌려주는 ``data:{}``에는 가격 원본이 없으므로 수집
-capture가 아니라 다음 버튼 이동 결과로만 검사한다. 러너는 파싱된 실제 방향별로
-route_snapshot을 나눠 기록한다.
+러너는 파싱된 실제 방향별로 route_snapshot을 나눠 기록한다.
 """
 
 from __future__ import annotations
 
 import json
-import logging
 import re
-import shutil
-import socket
-import subprocess
-import time
 from calendar import monthrange
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs
 from zoneinfo import ZoneInfo
 
 from playwright.sync_api import (
-    Browser,
-    BrowserContext,
     Error as PlaywrightError,
     Page,
     TimeoutError as PlaywrightTimeoutError,
-    sync_playwright,
 )
 
 from ftd.adapter import (
@@ -66,6 +83,13 @@ from ftd.adapter import (
     RawCapture,
     Route,
 )
+from ftd.browser import (
+    BotChallengeError,
+    ChromeSession,
+    UnsupportedRequest,
+    looks_like_challenge,
+    utc_now as _utc_now,
+)
 
 BOOKING_URL = "https://www.jejuair.net/ko/main/base/index.do#a"
 CALENDAR_URL = (
@@ -73,39 +97,21 @@ CALENDAR_URL = (
 )
 DEFAULT_PROFILE = Path(__file__).resolve().parent.parent / "data" / "jejuair-browser"
 CALENDAR_DAYS = 180
-
-log = logging.getLogger("ftd.jejuair")
+#: 응답 1회가 덮는 달 수. 그래서 검색 월도 이 간격으로 건너뛴다.
+MONTHS_PER_RESPONSE = 2
 
 _IATA = re.compile(r"[A-Z]{3}\Z")
 _DATE_TIME = re.compile(r"(\d{4}-\d{2}-\d{2})T.*\Z")
 _COMPACT_DATE = re.compile(r"\d{8}\Z")
-_CHALLENGE_MARKERS = (
-    "captcha",
-    "verify you are human",
-    "checking your browser",
-    "cloudflare",
-    "challenge-platform",
-    "잠시만 기다리십시오",
-    "보안 확인",
-    "사람인지 확인",
-)
 
-
-class BotChallengeError(ParseError):
-    """CAPTCHA/봇 차단을 만났다. 우회하거나 재시도하지 않고 중단한다."""
-
-
-class UnsupportedRequest(AdapterError):
-    """아직 구현 범위가 아닌 POS/여정 종류다."""
-
-
-def _utc_now() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _looks_like_challenge(text: str) -> bool:
-    folded = text.casefold()
-    return any(marker in folded for marker in _CHALLENGE_MARKERS)
+__all__ = [
+    "BotChallengeError",
+    "JejuAirAdapter",
+    "UnsupportedRequest",
+    "BOOKING_URL",
+    "CALENDAR_URL",
+    "CALENDAR_DAYS",
+]
 
 
 def _month_start(value: date) -> date:
@@ -121,49 +127,51 @@ def _month_end(value: date) -> date:
     return value.replace(day=monthrange(value.year, value.month)[1])
 
 
-def _calendar_search_months(today: date, days: int = CALENDAR_DAYS) -> list[date]:
-    """UI에서 순서대로 방문할 수 있는 시작 월을 반환한다.
+def _window_for(search_start: date) -> tuple[date, date]:
+    """``searchStartDate`` 하나가 덮는 범위(그 달 1일 ~ 다음 달 말일)."""
+    return search_start, _month_end(_add_months(search_start, MONTHS_PER_RESPONSE - 1))
 
-    달력은 한 달씩만 이동할 수 있다. 보통 마지막 여행월의 전월 응답에서 범위가
-    모두 채워져 루프가 먼저 끝나지만, 빈 성공 응답에 대비해 마지막 여행월까지
-    후보로 둔다.
-    """
+
+def _calendar_search_months(today: date, days: int = CALENDAR_DAYS) -> list[date]:
+    """방문할 검색 월. 응답 1회가 두 달을 덮으므로 두 달씩 건너뛴다."""
     if days <= 0:
         raise ValueError("calendar days는 양수여야 한다")
     horizon = today + timedelta(days=days - 1)
+    months: list[date] = []
     search_month = _month_start(today)
-    months = []
-    while search_month <= _month_start(horizon):
+    while True:
         months.append(search_month)
-        search_month = _add_months(search_month, 1)
+        if _window_for(search_month)[1] >= horizon:
+            break
+        search_month = _add_months(search_month, MONTHS_PER_RESPONSE)
     return months
 
 
 class JejuAirAdapter:
-    """제주항공 한국 POS/KRW 한국발 일본 왕복 달력 수집기."""
+    """제주항공 한국 POS/KRW 한국발 일본 왕복 달력 수집기.
+
+    화면 표시 Chrome과 지속 프로필만 지원한다. headless 옵션은 없다.
+    ``profile_dir=None``은 브라우저를 쓰지 않는 파서 전용 인스턴스다.
+    """
 
     carrier = "7C"
-    parser_version = "jejuair-calendar-2"
+    parser_version = "jejuair-calendar-3"
+    #: 요청한 노선 방향에 해당하는 endpoint.
+    primary_endpoint = "calendar_rt"
 
     def __init__(
         self,
         *,
-        headless: bool = False,
         profile_dir: Path | str | None = DEFAULT_PROFILE,
         channel: str = "chrome",
         timeout_ms: int = 30_000,
         calendar_days: int = CALENDAR_DAYS,
     ):
-        self.headless = headless
         self.profile_dir = None if profile_dir is None else Path(profile_dir)
         self.channel = channel
         self.timeout_ms = timeout_ms
         self.calendar_days = calendar_days
-        self._playwright = None
-        self._browser: Browser | None = None
-        self._context: BrowserContext | None = None
-        self._page: Page | None = None
-        self._chrome_process: subprocess.Popen | None = None
+        self._session: ChromeSession | None = None
         self._routes: list[Route] | None = None
         self._airport_rows: dict[str, dict] = {}
         self._popup_checked = False
@@ -181,145 +189,39 @@ class JejuAirAdapter:
         return False
 
     def close(self) -> None:
-        try:
-            if self._context is not None and self._chrome_process is None:
-                self._context.close()
-            if self._browser is not None:
-                self._browser.close()
-        finally:
-            if self._chrome_process is not None and self._chrome_process.poll() is None:
-                self._chrome_process.terminate()
-                try:
-                    self._chrome_process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    self._chrome_process.kill()
-                    self._chrome_process.wait(timeout=5)
-            if self._playwright is not None:
-                self._playwright.stop()
-        self._page = None
-        self._context = None
-        self._browser = None
-        self._chrome_process = None
-        self._playwright = None
+        if self._session is not None:
+            self._session.close()
+            self._session = None
 
     # ------------------------------------------------------------------
     # 정상 Chrome 세션
     # ------------------------------------------------------------------
 
     def _ensure_page(self) -> Page:
-        if self._page is not None and not self._page.is_closed():
-            return self._page
+        if self._session is not None and self._session.is_open():
+            return self._session.page
 
-        self._playwright = sync_playwright().start()
-        chromium = self._playwright.chromium
-        if self.profile_dir is not None:
-            if self.headless:
-                raise AdapterError("지속 프로필은 화면 표시 일반 Chrome에서만 지원한다")
-            self._launch_regular_chrome(chromium)
-        else:
-            self._browser = chromium.launch(channel=self.channel, headless=self.headless)
-            self._context = self._browser.new_context(
-                locale="ko-KR", timezone_id="Asia/Seoul"
+        if self.profile_dir is None:
+            raise AdapterError(
+                "JejuAirAdapter(profile_dir=None)은 파서 전용이다. 수집하려면 "
+                "실제 Chrome 프로필 경로가 필요하다."
             )
-            self._page = self._context.new_page()
-            self._page.goto(
-                BOOKING_URL, wait_until="domcontentloaded", timeout=self.timeout_ms
-            )
-
-        page = self._page
-        page.set_default_timeout(self.timeout_ms)
+        self._session = ChromeSession(
+            profile_dir=self.profile_dir,
+            start_url=BOOKING_URL,
+            channel=self.channel,
+            timeout_ms=self.timeout_ms,
+        )
+        page = self._session.start()
         try:
             page.get_by_text("항공권 예매", exact=True).first.wait_for(
                 state="visible", timeout=self.timeout_ms
             )
         except (PlaywrightError, PlaywrightTimeoutError) as exc:
-            self._raise_page_failure(page, exc)
-        self._assert_no_challenge(page)
+            self._session.raise_page_failure("제주항공", exc)
+        self._session.assert_no_challenge("제주항공")
         self._dismiss_optional_popup(page)
         return page
-
-    @staticmethod
-    def _free_debug_port() -> int:
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            return sock.getsockname()[1]
-
-    def _chrome_executable(self) -> str:
-        candidates = {
-            "chrome": ("google-chrome", "google-chrome-stable"),
-            "chrome-beta": ("google-chrome-beta",),
-            "chrome-dev": ("google-chrome-unstable",),
-        }.get(self.channel, (self.channel,))
-        for candidate in candidates:
-            executable = shutil.which(candidate)
-            if executable is not None:
-                return executable
-        raise AdapterError(
-            f"Chrome channel={self.channel!r} 실행 파일을 찾지 못했다: {', '.join(candidates)}"
-        )
-
-    def _launch_regular_chrome(self, chromium) -> None:
-        assert self.profile_dir is not None
-        self.profile_dir.mkdir(parents=True, exist_ok=True)
-        port = self._free_debug_port()
-        self._chrome_process = subprocess.Popen(
-            [
-                self._chrome_executable(),
-                f"--remote-debugging-port={port}",
-                "--remote-debugging-address=127.0.0.1",
-                f"--user-data-dir={self.profile_dir}",
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--lang=ko-KR",
-                BOOKING_URL,
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-
-        endpoint = f"http://127.0.0.1:{port}"
-        deadline = time.monotonic() + self.timeout_ms / 1000
-        last_error: Exception | None = None
-        while time.monotonic() < deadline:
-            if self._chrome_process.poll() is not None:
-                raise AdapterError(
-                    f"일반 Chrome이 시작 중 종료됐다(rc={self._chrome_process.returncode})"
-                )
-            try:
-                self._browser = chromium.connect_over_cdp(endpoint, timeout=1_000)
-                break
-            except (PlaywrightError, PlaywrightTimeoutError) as exc:
-                last_error = exc
-                time.sleep(0.1)
-        else:
-            raise AdapterError(f"일반 Chrome DevTools 연결 실패: {last_error}")
-
-        if not self._browser.contexts:
-            raise AdapterError("일반 Chrome에 기본 browser context가 없다")
-        self._context = self._browser.contexts[0]
-        self._page = self._context.pages[0] if self._context.pages else self._context.new_page()
-
-    def _raise_page_failure(self, page: Page, exc: Exception) -> None:
-        try:
-            title = page.title()
-            content = page.content()[:200_000]
-        except PlaywrightError:
-            title, content = "", ""
-        if _looks_like_challenge(f"{title}\n{content}"):
-            raise BotChallengeError(
-                "제주항공 CAPTCHA/확인 화면 감지; 재시도하지 않고 중단"
-            ) from exc
-        raise AdapterError(f"제주항공 예약 페이지 초기화 실패: {exc}") from exc
-
-    def _assert_no_challenge(self, page: Page) -> None:
-        title = page.title()
-        marker_count = page.locator(
-            "iframe[src*='captcha' i], [id*='captcha' i], [class*='captcha' i]"
-        ).count()
-        if marker_count or _looks_like_challenge(title):
-            raise BotChallengeError(
-                "제주항공 CAPTCHA/확인 화면 감지; 재시도하지 않고 중단"
-            )
 
     def _dismiss_optional_popup(self, page: Page) -> None:
         """메인 카드 클릭을 막는 지연 프로모션 팝업을 최초 한 번만 닫는다."""
@@ -471,7 +373,7 @@ class JejuAirAdapter:
         return [self._airport_rows[key] for key in sorted(self._airport_rows)]
 
     # ------------------------------------------------------------------
-    # 달력 fetch / 순수 parse
+    # 달력 fetch
     # ------------------------------------------------------------------
 
     def fetch(self, o: str, d: str, trip_type: str, pos: str) -> list[RawCapture]:
@@ -487,61 +389,80 @@ class JejuAirAdapter:
         page = self._ensure_page()
         today = datetime.now(ZoneInfo("Asia/Seoul")).date()
         horizon = today + timedelta(days=self.calendar_days - 1)
-        covered_to = today - timedelta(days=1)
         captures: list[RawCapture] = []
+        covered_to: date | None = None
         stopped_on_error = False
 
         for index, search_month in enumerate(
             _calendar_search_months(today, self.calendar_days)
         ):
-            intended_from = covered_to + timedelta(days=1)
-            intended_to = min(horizon, _month_end(_add_months(search_month, 1)))
             try:
+                self._clear_calendar_cache(page)
                 if index == 0:
                     response = self._select_route_and_wait(page, o, d)
                 else:
-                    response = self._next_month_and_wait(page)
+                    response = self._reselect_month_and_wait(page, search_month)
             except (PlaywrightError, PlaywrightTimeoutError, AdapterError) as exc:
+                start = search_month if covered_to is None else covered_to + timedelta(days=1)
                 captures.append(
                     self._transport_capture(
-                        o, d, intended_from, horizon,
+                        o, d, start, horizon,
                         f"실제 Chrome 달력 조작 실패: {type(exc).__name__}: {exc}",
                     )
                 )
                 stopped_on_error = True
                 break
 
-            state = self._calendar_response_state(response)
-            if state == "empty":
-                # 실제 UI가 월 이동 중 정상적으로 보내는 no-delta 응답이다. 다음
-                # 달 버튼을 계속 눌러 이후 데이터 응답이 범위를 메우게 한다.
-                log.info(
-                    "%s->%s %s 실제 Chrome 달력 data={} (월 이동 계속)",
-                    o, d, search_month,
+            # 창은 루프가 아니라 실제로 나간 요청에서 읽는다.
+            wire_start = self._request_search_start(response)
+            if wire_start != search_month:
+                captures.append(
+                    self._transport_capture(
+                        o, d, search_month, horizon,
+                        f"제주항공 달력이 다른 달을 조회했다: 요청={search_month}, "
+                        f"wire={wire_start}",
+                    )
                 )
-                continue
+                stopped_on_error = True
+                break
 
-            capture = self._response_capture(
-                response, o, d, intended_from, intended_to
-            )
+            window_from, window_to = _window_for(wire_start)
+            capture = self._response_capture(response, o, d, window_from, window_to)
             captures.append(capture)
-            if state != "data":
+
+            state = self._calendar_response_state(response)
+            if state == "invalid":
                 # HTTP/JSON/응답 구조 오류는 raw를 보존한 뒤 parse가 fail-closed로
                 # 정확한 예외를 내도록 더 이동하지 않는다.
                 stopped_on_error = True
                 break
-            covered_to = intended_to
+            # state == "empty"도 "이 창에는 결과 없음"이라는 항공사의 명시다.
+            # 창은 덮은 것으로 보고 다음 달로 넘어간다(파서가 NoService로 남긴다).
+            covered_to = window_to
             if covered_to >= horizon:
                 break
 
-        if covered_to < horizon and not stopped_on_error:
+        if not stopped_on_error and (covered_to is None or covered_to < horizon):
+            start = today if covered_to is None else covered_to + timedelta(days=1)
             captures.append(
                 self._transport_capture(
-                    o, d, covered_to + timedelta(days=1), horizon,
+                    o, d, start, horizon,
                     "실제 Chrome 달력 데이터가 수집 기간 끝까지 이어지지 않았다",
                 )
             )
         return captures
+
+    @staticmethod
+    def _clear_calendar_cache(page: Page) -> int:
+        """사이트가 요청을 건너뛰게 만드는 달력 localStorage 캐시를 지운다."""
+        return page.evaluate(
+            """() => {
+                 const keys = Object.keys(localStorage)
+                   .filter(k => k.startsWith('lowfareCalendar_'));
+                 keys.forEach(k => localStorage.removeItem(k));
+                 return keys.length;
+               }"""
+        )
 
     def _select_route_and_wait(self, page: Page, o: str, d: str):
         self._open_departure_layer(page)
@@ -558,22 +479,67 @@ class JejuAirAdapter:
         ).wait_for(state="visible", timeout=self.timeout_ms)
         return response
 
-    def _next_month_and_wait(self, page: Page):
-        next_month = page.locator(
-            ".flatpickr-calendar:visible .flatpickr-next-month"
-        )
-        if next_month.count() != 1:
-            raise AdapterError("제주항공 달력 다음 달 버튼 구조가 바뀌었다")
+    def _reselect_month_and_wait(self, page: Page, search_month: date):
+        """날짜를 ``search_month``로 다시 선택하고 화면이 재조회하게 한다.
+
+        달력의 "다음 달" 화살표는 한 달씩만 움직이므로 두 달치를 받아놓고 한 달만
+        쓰게 된다. 사이트의 ``searchlowestFareCalendar``는 요청 월을 **달력이 지금
+        보여주는 첫 달**(``.yearMonthContainer`` 첫 항목)에서 읽으므로, 날짜를
+        목표 월로 옮긴 뒤 사이트 자체 함수를 부른다. 요청을 보내는 것은 실제
+        Chrome이다.
+        """
         with page.expect_response(
             lambda response: response.url == CALENDAR_URL,
             timeout=self.timeout_ms,
         ) as response_info:
-            next_month.click()
+            shown = page.evaluate(
+                """target => {
+                     if (typeof searchlowestFareCalendar !== 'function') {
+                       throw new Error('searchlowestFareCalendar가 없다');
+                     }
+                     const boxes = document.querySelectorAll('.yearMonthContainer');
+                     if (!boxes.length) throw new Error('yearMonthContainer가 없다');
+                     const wrapper = boxes[0].closest('.flatpickr-wrapper');
+                     const input = wrapper && wrapper.querySelector('input.flatpickr-input');
+                     const fp = input && input._flatpickr;
+                     if (!fp) throw new Error('flatpickr 인스턴스를 찾지 못했다');
+                     fp.jumpToDate(target, false);
+                     fp.redraw();
+                     const box = document.querySelectorAll('.yearMonthContainer')[0];
+                     const year = box.querySelector('.year').textContent.trim();
+                     const month = box.querySelector('.month').textContent.trim();
+                     const shown = year + '-' + month.padStart(2, '0') + '-01';
+                     if (shown !== target) return shown;
+                     searchlowestFareCalendar('DEP');
+                     return shown;
+                   }""",
+                search_month.isoformat(),
+            )
+            if shown != search_month.isoformat():
+                raise AdapterError(
+                    f"제주항공 달력을 {search_month}로 옮기지 못했다(표시={shown})"
+                )
         return response_info.value
 
     @staticmethod
+    def _request_search_start(response) -> date:
+        """실제로 나간 POST 본문의 ``searchStartDate``를 읽는다."""
+        try:
+            form = parse_qs(response.request.post_data or "", strict_parsing=True)
+            request = json.loads(form["lowestFareCalendar"][0])
+            starts = {route["searchStartDate"] for route in request["tripRoute"]}
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise AdapterError("제주항공 달력 POST 본문에서 searchStartDate를 못 읽었다") from exc
+        if len(starts) != 1:
+            raise AdapterError(f"제주항공 달력 요청의 시작 월이 여러 개다: {sorted(starts)}")
+        try:
+            return date.fromisoformat(starts.pop())
+        except ValueError as exc:
+            raise AdapterError("제주항공 달력 searchStartDate 형식이 다르다") from exc
+
+    @staticmethod
     def _calendar_response_state(response) -> str:
-        """UI 응답을 data / empty(no-delta) / invalid로만 분류한다."""
+        """UI 응답을 data / empty(결과 없음) / invalid로만 분류한다."""
         if response.status != 200:
             return "invalid"
         try:
@@ -637,6 +603,10 @@ class JejuAirAdapter:
             transport_error=error,
         )
 
+    # ------------------------------------------------------------------
+    # 순수 parse
+    # ------------------------------------------------------------------
+
     @staticmethod
     def _minor_units(value, label: str) -> int:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -649,7 +619,25 @@ class JejuAirAdapter:
         return value
 
     @staticmethod
-    def _validate_request_body(cap: RawCapture) -> None:
+    def _capture_window(cap: RawCapture) -> tuple[date, date]:
+        try:
+            window_from = date.fromisoformat(cap.req_date_from)
+            window_to = date.fromisoformat(cap.req_date_to)
+        except (TypeError, ValueError) as exc:
+            raise ParseError(
+                f"제주항공 달력 요청 날짜 범위가 잘못됐다: "
+                f"{cap.req_date_from}..{cap.req_date_to}"
+            ) from exc
+        if window_from > window_to:
+            raise ParseError(
+                f"제주항공 달력 요청 날짜 범위가 역전됐다: "
+                f"{cap.req_date_from}..{cap.req_date_to}"
+            )
+        return window_from, window_to
+
+    @classmethod
+    def _validate_request_body(cls, cap: RawCapture) -> None:
+        """실제 POST 본문과 capture의 요청 축이 어긋나지 않았는지 본다."""
         if not isinstance(cap.request_body, str):
             raise ParseError("제주항공 달력 실제 POST 본문이 없다")
         try:
@@ -679,17 +667,27 @@ class JejuAirAdapter:
         if len(search_dates) != 2 or len(set(search_dates)) != 1:
             raise ParseError(f"제주항공 달력 실제 POST 시작 월이 다르다: {search_dates}")
         try:
-            date.fromisoformat(search_dates[0])
+            search_start = date.fromisoformat(search_dates[0])
         except (TypeError, ValueError) as exc:
             raise ParseError(f"제주항공 달력 실제 POST 시작일={search_dates[0]!r}") from exc
         if passengers != [{"type": "ADT", "count": "1"}]:
             raise ParseError(f"제주항공 달력 실제 POST 승객={passengers!r}")
 
+        # capture의 날짜 창은 이 요청에서 나와야 한다. 상상한 창이 raw에 박히면
+        # 재파싱으로도 못 고친다.
+        window_from, window_to = cls._capture_window(cap)
+        if (window_from, window_to) != _window_for(search_start):
+            raise ParseError(
+                f"제주항공 capture 창이 실제 요청과 다르다: "
+                f"capture={window_from}..{window_to}, "
+                f"searchStartDate={search_start} 기준={_window_for(search_start)}"
+            )
+
     def parse(self, cap: RawCapture) -> list[PriceObs]:
         if cap.body is None:
             raise ParseError("본문 없는 capture는 파싱할 수 없다")
         text = cap.body.decode("utf-8", "ignore")
-        if cap.http_status in (403, 429) or _looks_like_challenge(text):
+        if cap.http_status in (403, 429) or looks_like_challenge(text):
             raise BotChallengeError(
                 f"{cap.request_url}: HTTP {cap.http_status} 차단/확인 화면; 중단"
             )
@@ -698,6 +696,7 @@ class JejuAirAdapter:
         if cap.endpoint != "calendar_rt":
             raise ParseError(f"알 수 없는 제주항공 endpoint={cap.endpoint!r}")
         self._validate_request_body(cap)
+        window_from, window_to = self._capture_window(cap)
 
         try:
             payload = json.loads(cap.body)
@@ -706,6 +705,13 @@ class JejuAirAdapter:
         if not isinstance(payload, dict) or payload.get("code") != "0000":
             code = payload.get("code") if isinstance(payload, dict) else None
             raise ParseError(f"제주항공 달력 최상위/응답 코드 오류: code={code!r}")
+        if payload.get("data") == {}:
+            # 사이트 자체 주석: "성공(code 0000)이어도 조회 결과가 없으면
+            # data.data가 빈 객체({})로 내려온다". 명시적 결과 없음이다.
+            raise NoServiceError(
+                f"{cap.req_origin}->{cap.req_destination} "
+                f"{cap.req_date_from}..{cap.req_date_to}: data={{}} (조회 결과 없음)"
+            )
         try:
             lowfares = payload["data"]["lowfares"]
             markets = lowfares["lowFareDateMarkets"]
@@ -732,10 +738,8 @@ class JejuAirAdapter:
             (cap.req_origin, cap.req_destination): "RT_OUT",
             (cap.req_destination, cap.req_origin): "RT_IN",
         }
-        wire_directions: set[tuple[str, str]] = set()
         seen: set[tuple[str, str, str]] = set()
         rows: list[PriceObs] = []
-        retained_no_flights: list[bool] = []
         for index, item in enumerate(markets):
             if not isinstance(item, dict):
                 raise ParseError(f"제주항공 달력 item[{index}]가 객체가 아니다")
@@ -746,13 +750,12 @@ class JejuAirAdapter:
                 raise ParseError(
                     f"제주항공 달력 req != wire: 요청={sorted(expected)}, wire={direction}"
                 )
-            wire_directions.add(direction)
 
             raw_date = item.get("departureDate")
             if not isinstance(raw_date, str) or not (match := _DATE_TIME.fullmatch(raw_date)):
                 raise ParseError(f"제주항공 달력 item[{index}] 날짜={raw_date!r}")
             try:
-                travel_date = date.fromisoformat(match.group(1)).isoformat()
+                travel_date = date.fromisoformat(match.group(1))
             except ValueError as exc:
                 raise ParseError(
                     f"제주항공 달력 item[{index}] 잘못된 날짜={raw_date!r}"
@@ -762,7 +765,7 @@ class JejuAirAdapter:
                 raise ParseError(
                     f"제주항공 달력 item[{index}] cvtDepartureDate={compact_date!r}"
                 )
-            if compact_date != travel_date.replace("-", ""):
+            if compact_date != travel_date.isoformat().replace("-", ""):
                 raise ParseError(
                     f"제주항공 달력 날짜 불일치: {raw_date!r} != {compact_date!r}"
                 )
@@ -773,11 +776,21 @@ class JejuAirAdapter:
                     f"제주항공 달력 item[{index}] noFlights/isHoliday가 bool이 아니다"
                 )
 
-            key = (origin, destination, travel_date)
+            key = (origin, destination, travel_date.isoformat())
             if key in seen:
                 raise ParseError(f"제주항공 달력 중복 날짜/방향={key}")
             seen.add(key)
-            if not (cap.req_date_from <= travel_date <= cap.req_date_to):
+            if travel_date > window_to:
+                # 뒤로 넘치는 건 실측에서 본 적이 없다. 창 계산이 틀렸다는 뜻이다.
+                raise ParseError(
+                    f"제주항공 달력 item[{index}] 날짜 {travel_date}가 "
+                    f"요청 창 {window_from}..{window_to} 뒤로 넘친다"
+                )
+            if travel_date < window_from:
+                # 서버는 창 앞쪽에 며칠을 더 붙여 준다(실측: searchStartDate
+                # 2027-01-01 응답에 2026-12-31이 하나 붙었다). 그 날짜는 앞
+                # capture가 이미 덮었으므로 여기서는 버린다. 같은 자연키가 한
+                # 실행에서 두 번 쌓이지 않게 하는 것이기도 하다.
                 continue
 
             fare_data = item.get("lowestFareAmount")
@@ -803,13 +816,12 @@ class JejuAirAdapter:
                 amount = fare + taxes
                 extras.update({"fareAmount": fare, "taxesAndFeesAmount": taxes})
 
-            retained_no_flights.append(no_flights)
             rows.append(
                 PriceObs(
                     carrier=self.carrier,
                     origin=origin,
                     destination=destination,
-                    travel_date=travel_date,
+                    travel_date=travel_date.isoformat(),
                     trip_type=expected[direction],
                     point_of_sale=cap.req_pos,
                     currency=currency,
@@ -819,47 +831,55 @@ class JejuAirAdapter:
                 )
             )
 
-        if wire_directions != set(expected):
-            raise ParseError(
-                f"제주항공 달력 방향 누락: expected={sorted(expected)}, wire={sorted(wire_directions)}"
-            )
-        if not rows:
-            raise ParseError(
-                f"제주항공 달력에 요청 범위 {cap.req_date_from}..{cap.req_date_to} 행이 없다"
-            )
-        expected_dates = set()
-        try:
-            current = date.fromisoformat(cap.req_date_from)
-            end = date.fromisoformat(cap.req_date_to)
-        except ValueError as exc:
-            raise ParseError(
-                f"제주항공 달력 요청 날짜 범위가 잘못됐다: "
-                f"{cap.req_date_from}..{cap.req_date_to}"
-            ) from exc
-        if current > end:
-            raise ParseError(
-                f"제주항공 달력 요청 날짜 범위가 역전됐다: "
-                f"{cap.req_date_from}..{cap.req_date_to}"
-            )
-        while current <= end:
-            expected_dates.add(current.isoformat())
-            current += timedelta(days=1)
-        for direction in expected:
-            actual_dates = {
-                row.travel_date
-                for row in rows
-                if (row.origin, row.destination) == direction
-            }
-            if actual_dates != expected_dates:
-                missing = sorted(expected_dates - actual_dates)[:3]
-                extra = sorted(actual_dates - expected_dates)[:3]
-                raise ParseError(
-                    f"제주항공 달력 날짜 범위 불완전 {direction}: "
-                    f"missing={missing}, extra={extra}"
-                )
-        if all(retained_no_flights):
+        self._assert_directions_cover_window(cap, rows, expected, window_from, window_to)
+
+        if all(row.extras["noFlights"] for row in rows):
             raise NoServiceError(
                 f"{cap.req_origin}->{cap.req_destination} {cap.req_date_from}..{cap.req_date_to}: "
                 "모든 달력 행 noFlights=true"
             )
         return rows
+
+    @staticmethod
+    def _assert_directions_cover_window(cap: RawCapture, rows: list[PriceObs],
+                                        expected: dict, window_from: date,
+                                        window_to: date) -> None:
+        """양방향이 요청 창의 **끝까지 연속으로** 왔는지 본다.
+
+        서버는 창의 앞쪽 며칠(오늘 이전)을 잘라내지만 뒤쪽은 자르지 않는다
+        (실측 3건: 09-08..10-31 / 11-01..12-31 / 01-01..02-28). 그래서 시작은
+        창 안이기만 하면 되고, 끝은 창의 마지막 날과 같아야 하며, 그 사이는
+        빠진 날이 없어야 한다. 두 방향의 날짜 집합도 같아야 한다.
+        """
+        by_direction: dict[tuple[str, str], set[date]] = {}
+        for row in rows:
+            by_direction.setdefault((row.origin, row.destination), set()).add(
+                date.fromisoformat(row.travel_date)
+            )
+        missing_direction = set(expected) - set(by_direction)
+        if missing_direction:
+            raise ParseError(
+                f"제주항공 달력 방향 누락: expected={sorted(expected)}, "
+                f"wire={sorted(by_direction)}"
+            )
+        reference: set[date] | None = None
+        for direction in sorted(expected):
+            dates = by_direction[direction]
+            first, last = min(dates), max(dates)
+            if last != window_to:
+                raise ParseError(
+                    f"제주항공 달력이 요청 창 끝까지 오지 않았다 {direction}: "
+                    f"마지막={last}, 요청 창={window_from}..{window_to}"
+                )
+            span = {first + timedelta(days=i) for i in range((last - first).days + 1)}
+            if dates != span:
+                gaps = sorted(d.isoformat() for d in (span - dates))[:3]
+                raise ParseError(
+                    f"제주항공 달력 날짜가 연속이 아니다 {direction}: 빠진 날={gaps}"
+                )
+            if reference is None:
+                reference = dates
+            elif dates != reference:
+                raise ParseError(
+                    f"제주항공 달력 두 방향의 날짜 집합이 다르다 {direction}"
+                )

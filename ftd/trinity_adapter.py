@@ -1,6 +1,6 @@
 """트리니티항공 한국발 일본 왕복 달력 어댑터.
 
-정상 화면 표시 Chrome으로 메인 예약 화면을 연 뒤, 페이지가 포함한 실제 공항/
+화면 표시 일반 Chrome으로 메인 예약 화면을 연 뒤(:mod:`ftd.browser`), 페이지가 포함한 실제 공항/
 노선 데이터에서 홈페이지(``HP``)에 열려 있는 한일 직항만 고른다. 가격은 화면의
 달력이 사용하는 ``POST /ajax/booking/getLowestFare`` 응답을 그대로 캡처한다.
 
@@ -22,23 +22,16 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
-import socket
-import subprocess
-import time
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 from playwright.sync_api import (
-    Browser,
-    BrowserContext,
     Error as PlaywrightError,
     Page,
     TimeoutError as PlaywrightTimeoutError,
-    sync_playwright,
 )
 
 from ftd.adapter import (
@@ -50,39 +43,27 @@ from ftd.adapter import (
     RawCapture,
     Route,
 )
+from ftd.browser import (
+    BotChallengeError,
+    ChromeSession,
+    UnsupportedRequest,
+    looks_like_challenge,
+    utc_now as _utc_now,
+)
 
 BOOKING_URL = "https://www.trinityairways.com/app/main#none"
 FARE_URL = "https://www.trinityairways.com/ajax/booking/getLowestFare"
 DEFAULT_PROFILE = Path(__file__).resolve().parent.parent / "data" / "trinity-browser"
 
 _DATE_KEY = re.compile(r"\d{8}\Z")
-_CHALLENGE_MARKERS = (
-    "access denied",
-    "captcha",
-    "verify you are human",
-    "checking your browser",
-    "challenge-platform",
-    "잠시만 기다리십시오",
-    "보안 확인",
-    "사람인지 확인",
-)
 
-
-class BotChallengeError(ParseError):
-    """봇 차단/확인 화면을 만났다. 우회하지 않고 중단한다."""
-
-
-class UnsupportedRequest(AdapterError):
-    """현재 어댑터 범위 밖의 POS/여정 종류다."""
-
-
-def _utc_now() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _looks_like_challenge(text: str) -> bool:
-    folded = text.casefold()
-    return any(marker in folded for marker in _CHALLENGE_MARKERS)
+__all__ = [
+    "BotChallengeError",
+    "TrinityAirwaysAdapter",
+    "UnsupportedRequest",
+    "BOOKING_URL",
+    "FARE_URL",
+]
 
 
 def _compact_date(value: str, *, label: str) -> date:
@@ -111,24 +92,20 @@ class TrinityAirwaysAdapter:
 
     carrier = "TW"
     parser_version = "trinity-calendar-1"
+    #: 요청한 노선 방향에 해당하는 endpoint.
+    primary_endpoint = "calendar_rt"
 
     def __init__(
         self,
         *,
-        headless: bool = False,
         profile_dir: Path | str | None = DEFAULT_PROFILE,
         channel: str = "chrome",
         timeout_ms: int = 30_000,
     ):
-        self.headless = headless
         self.profile_dir = None if profile_dir is None else Path(profile_dir)
         self.channel = channel
         self.timeout_ms = timeout_ms
-        self._playwright = None
-        self._browser: Browser | None = None
-        self._context: BrowserContext | None = None
-        self._page: Page | None = None
-        self._chrome_process: subprocess.Popen | None = None
+        self._session: ChromeSession | None = None
         self._routes: list[Route] | None = None
         self._airport_rows: dict[str, dict] = {}
         self._japan_date_to: date | None = None
@@ -146,143 +123,38 @@ class TrinityAirwaysAdapter:
         return False
 
     def close(self) -> None:
-        try:
-            if self._context is not None and self._chrome_process is None:
-                self._context.close()
-            if self._browser is not None:
-                self._browser.close()
-        finally:
-            if self._chrome_process is not None and self._chrome_process.poll() is None:
-                self._chrome_process.terminate()
-                try:
-                    self._chrome_process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    self._chrome_process.kill()
-                    self._chrome_process.wait(timeout=5)
-            if self._playwright is not None:
-                self._playwright.stop()
-        self._page = None
-        self._context = None
-        self._browser = None
-        self._chrome_process = None
-        self._playwright = None
+        if self._session is not None:
+            self._session.close()
+            self._session = None
 
     # ------------------------------------------------------------------
     # 정상 Chrome / 노선 발견
     # ------------------------------------------------------------------
 
     def _ensure_page(self) -> Page:
-        if self._page is not None and not self._page.is_closed():
-            return self._page
+        if self._session is not None and self._session.is_open():
+            return self._session.page
 
-        self._playwright = sync_playwright().start()
-        chromium = self._playwright.chromium
-        if self.profile_dir is not None:
-            if self.headless:
-                raise AdapterError("지속 프로필은 화면 표시 일반 Chrome에서만 지원한다")
-            self._launch_regular_chrome(chromium)
-        else:
-            self._browser = chromium.launch(channel=self.channel, headless=self.headless)
-            self._context = self._browser.new_context(
-                locale="ko-KR", timezone_id="Asia/Seoul"
+        if self.profile_dir is None:
+            raise AdapterError(
+                "TrinityAirwaysAdapter(profile_dir=None)은 파서 전용이다. 수집하려면 "
+                "실제 Chrome 프로필 경로가 필요하다."
             )
-            self._page = self._context.new_page()
-            self._page.goto(
-                BOOKING_URL, wait_until="domcontentloaded", timeout=self.timeout_ms
-            )
-
-        page = self._page
-        page.set_default_timeout(self.timeout_ms)
+        self._session = ChromeSession(
+            profile_dir=self.profile_dir,
+            start_url=BOOKING_URL,
+            channel=self.channel,
+            timeout_ms=self.timeout_ms,
+        )
+        page = self._session.start()
         try:
             page.locator("#btn_search_rt").filter(visible=True).wait_for(
                 state="visible", timeout=self.timeout_ms
             )
         except (PlaywrightError, PlaywrightTimeoutError) as exc:
-            self._raise_page_failure(page, exc)
-        self._assert_no_challenge(page)
+            self._session.raise_page_failure("트리니티항공", exc)
+        self._session.assert_no_challenge("트리니티항공")
         return page
-
-    @staticmethod
-    def _free_debug_port() -> int:
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            return sock.getsockname()[1]
-
-    def _chrome_executable(self) -> str:
-        candidates = {
-            "chrome": ("google-chrome", "google-chrome-stable"),
-            "chrome-beta": ("google-chrome-beta",),
-            "chrome-dev": ("google-chrome-unstable",),
-        }.get(self.channel, (self.channel,))
-        for candidate in candidates:
-            executable = shutil.which(candidate)
-            if executable is not None:
-                return executable
-        raise AdapterError(
-            f"Chrome channel={self.channel!r} 실행 파일을 찾지 못했다: "
-            f"{', '.join(candidates)}"
-        )
-
-    def _launch_regular_chrome(self, chromium) -> None:
-        assert self.profile_dir is not None
-        self.profile_dir.mkdir(parents=True, exist_ok=True)
-        port = self._free_debug_port()
-        self._chrome_process = subprocess.Popen(
-            [
-                self._chrome_executable(),
-                f"--remote-debugging-port={port}",
-                "--remote-debugging-address=127.0.0.1",
-                f"--user-data-dir={self.profile_dir}",
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--lang=ko-KR",
-                BOOKING_URL,
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-
-        endpoint = f"http://127.0.0.1:{port}"
-        deadline = time.monotonic() + self.timeout_ms / 1000
-        last_error: Exception | None = None
-        while time.monotonic() < deadline:
-            if self._chrome_process.poll() is not None:
-                raise AdapterError(
-                    "일반 Chrome이 시작 중 종료됐다"
-                    f"(rc={self._chrome_process.returncode})"
-                )
-            try:
-                self._browser = chromium.connect_over_cdp(endpoint, timeout=1_000)
-                break
-            except (PlaywrightError, PlaywrightTimeoutError) as exc:
-                last_error = exc
-                time.sleep(0.1)
-        else:
-            raise AdapterError(f"일반 Chrome DevTools 연결 실패: {last_error}")
-
-        if not self._browser.contexts:
-            raise AdapterError("일반 Chrome에 기본 browser context가 없다")
-        self._context = self._browser.contexts[0]
-        self._page = self._context.pages[0] if self._context.pages else self._context.new_page()
-
-    def _raise_page_failure(self, page: Page, exc: Exception) -> None:
-        try:
-            title = page.title()
-            content = page.content()[:200_000]
-        except PlaywrightError:
-            title, content = "", ""
-        if _looks_like_challenge(f"{title}\n{content}"):
-            raise BotChallengeError(
-                "트리니티항공 봇 차단/확인 화면 감지; 재시도하지 않고 중단"
-            ) from exc
-        raise AdapterError(f"트리니티항공 예약 페이지 초기화 실패: {exc}") from exc
-
-    def _assert_no_challenge(self, page: Page) -> None:
-        title = page.title()
-        if _looks_like_challenge(title):
-            raise BotChallengeError(
-                "트리니티항공 봇 차단/확인 화면 감지; 재시도하지 않고 중단"
-            )
 
     @staticmethod
     def _airport_config(page: Page) -> dict:
@@ -457,7 +329,7 @@ class TrinityAirwaysAdapter:
         if cap.body is None:
             raise ParseError("본문 없는 capture는 파싱할 수 없다")
         text = cap.body.decode("utf-8", "ignore")
-        if cap.http_status in (403, 429) or _looks_like_challenge(text):
+        if cap.http_status in (403, 429) or looks_like_challenge(text):
             raise BotChallengeError(
                 f"{cap.request_url}: HTTP {cap.http_status} 차단/확인 화면; 중단"
             )

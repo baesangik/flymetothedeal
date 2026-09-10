@@ -125,9 +125,9 @@ def test_prices_returns_both_directions_and_capture_details(web_client):
     assert payload["route"]["origin"] == {
         "iata": "ICN", "name": "서울/인천", "country": "KR", "region": None, "tz": None,
     }
-    assert payload["outbound"]["count"] == 176
+    assert payload["outbound"]["count"] == 180
     assert payload["outbound"]["lowest_amount"] == 78_000
-    assert payload["return"]["count"] == 178
+    assert payload["return"]["count"] == 180
     assert payload["return"]["lowest_amount"] == 111_900
 
     row = payload["outbound"]["observations"][0]

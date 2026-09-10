@@ -45,8 +45,9 @@
 | `schema.sql` | DDL. 3층(raw_capture / price_obs / 마스터). append-only를 트리거로 강제 |
 | `ftd/db.py` | SQLite 접근. 스키마 적용, flock 단일 writer, 원본 gzip 저장/복원 |
 | `ftd/adapter.py` | 항공사 어댑터 경계. `Route` / `RawCapture` / `PriceObs` / `CarrierAdapter` |
-| `ftd/jinair_adapter.py` | Playwright 정상 Chrome 세션, 진에어 한국발 일본 왕복 노선/달력 |
-| `ftd/runner.py` | 수집 러너. fetch → raw 커밋 → parse → rows 커밋, 재파싱, 카나리아 |
+| `ftd/browser.py` | 어댑터 공용 실제(화면 표시) Chrome 세션. headless 없음, 요청은 페이지 안에서 |
+| `ftd/jinair_adapter.py` | 진에어 한국발 일본 왕복 노선/달력 |
+| `ftd/runner.py` | 수집 러너. fetch → raw 커밋 → parse → rows 커밋, 노선 탐색 폴백, 재파싱, 카나리아 |
 | `tests/` | 단위·계약 테스트 |
 | `tests/fixtures/raw/` | 실제 응답을 저장한 테스트 fixture |
 | `legacy/` | 구 fli/Google Flights 수집기와 그 테스트·픽스처. 참고용 보관이며 유지보수하지 않고, `pytest` 수집 대상도 아니다 |

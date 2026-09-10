@@ -9,7 +9,13 @@ from pathlib import Path
 import pytest
 
 from ftd import runner
-from ftd.adapter import CarrierAdapter, NonIntegerAmountError, RawCapture, Route
+from ftd.adapter import (
+    CarrierAdapter,
+    NonIntegerAmountError,
+    ParseError,
+    RawCapture,
+    Route,
+)
 from ftd.jinair_adapter import JinAirAdapter, UnsupportedRequest
 
 RAW = Path(__file__).parent / "fixtures" / "raw"
@@ -51,8 +57,12 @@ def test_parse_real_round_trip_component_arrays():
     out = adapter.parse(_capture(OUT))
     incoming = adapter.parse(_capture(IN, inbound=True))
 
-    assert len(out) == 176
-    assert len(incoming) == 178
+    # 요청 창(180일)을 통째로 채운다. 응답에 실린 날짜는 176/178개고,
+    # 나머지는 "달력 목록에 없었다"는 근거를 달고 amount=None으로 남는다.
+    assert len(out) == 180
+    assert len(incoming) == 180
+    assert sum(1 for r in out if r.amount is not None) == 176
+    assert sum(1 for r in incoming if r.amount is not None) == 178
     assert {r.trip_type for r in out} == {"RT_OUT"}
     assert {r.trip_type for r in incoming} == {"RT_IN"}
     assert all(r.pair_date is None and r.itinerary_key is None for r in out + incoming)
@@ -71,10 +81,36 @@ def test_real_components_preserve_all_chronological_combinations():
     combinations = sum(
         1
         for out_row in out
+        if out_row.amount is not None
         for in_row in incoming
-        if in_row.travel_date > out_row.travel_date
+        if in_row.amount is not None and in_row.travel_date > out_row.travel_date
     )
     assert combinations == 15_565
+
+
+def test_days_absent_from_the_calendar_are_kept_as_null_with_a_reason():
+    rows = JinAirAdapter(profile_dir=None).parse(_capture(OUT))
+    by_date = {r.travel_date: r for r in rows}
+
+    # 2026-09-09 실제 응답에 없는 날짜. 가격이 없다는 것과 응답에 없었다는 것을
+    # 구분할 수 있어야 한다.
+    listed = json.loads(OUT.read_bytes())
+    absent = sorted(set(by_date) - {next(iter(x)) for x in listed})
+    assert absent  # 실측상 구멍이 있다
+    for key in by_date:
+        row = by_date[key]
+        if row.amount is None:
+            assert row.extras == {"absent_from_calendar": True}
+        else:
+            assert row.extras == {}
+
+
+def test_truncated_calendar_fails_closed():
+    payload = json.loads(OUT.read_bytes())
+    cap = replace(_capture(OUT), body=json.dumps(payload[:30]).encode())
+
+    with pytest.raises(ParseError, match="요청 창을 덮지 않는다"):
+        JinAirAdapter(profile_dir=None).parse(cap)
 
 
 def test_non_integer_in_mutated_real_response_fails_closed():
@@ -114,12 +150,13 @@ def test_runner_stores_both_real_directional_captures(conn):
     summary = runner.collect(conn, _SavedRoundTrip(profile_dir=None), trip_type="RT", spacing=0)
 
     assert summary["captures"] == 2
-    assert summary["rows"] == 354
+    assert summary["rows"] == 360
     assert conn.execute("SELECT count(*) FROM raw_capture").fetchone()[0] == 2
     snapshots = conn.execute(
-        "SELECT origin, destination, n_priced FROM route_snapshot ORDER BY snapshot_id"
+        "SELECT origin, destination, n_dates, n_priced FROM route_snapshot "
+        "ORDER BY snapshot_id"
     ).fetchall()
     assert [tuple(row) for row in snapshots] == [
-        ("ICN", "KIX", 176),
-        ("KIX", "ICN", 178),
+        ("ICN", "KIX", 180, 176),
+        ("KIX", "ICN", 180, 178),
     ]

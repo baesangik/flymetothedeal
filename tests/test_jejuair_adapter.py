@@ -23,10 +23,17 @@ from ftd.jejuair_adapter import (
     JejuAirAdapter,
     UnsupportedRequest,
     _calendar_search_months,
+    _window_for,
 )
 
 RAW = Path(__file__).parent / "fixtures" / "raw"
 CALENDAR = RAW / "jejuair_icnkix_rt_20260909.json"
+#: searchStartDate=2027-03-01 응답. 창 앞에 2027-02-28이 하나 붙어 온 실측 사례다.
+CALENDAR_MAR = RAW / "jejuair_icnkix_rt_20270301.json"
+#: 위 응답을 만든 실제 POST 본문(화면이 보낸 그대로).
+CALENDAR_MAR_REQUEST = (
+    "lowestFareCalendar=%7B%22tripRoute%22%3A%5B%7B%22searchStartDate%22%3A%222027-03-01%22%2C%22originAirport%22%3A%22ICN%22%2C%22destinationAirport%22%3A%22KIX%22%7D%2C%7B%22searchStartDate%22%3A%222027-03-01%22%2C%22originAirport%22%3A%22KIX%22%2C%22destinationAirport%22%3A%22ICN%22%7D%5D%2C%22passengers%22%3A%5B%7B%22type%22%3A%22ADT%22%2C%22count%22%3A%221%22%7D%5D%7D&pageId=0000000127"
+)
 
 
 def _capture() -> RawCapture:
@@ -67,7 +74,7 @@ def _capture() -> RawCapture:
         req_trip_type="RT",
         req_pos="KOR",
         req_currency="KRW",
-        req_date_from="2026-09-09",
+        req_date_from="2026-09-01",
         req_date_to="2026-10-31",
         parser_version=JejuAirAdapter.parser_version,
         http_status=200,
@@ -81,19 +88,19 @@ def test_satisfies_carrier_adapter_protocol_without_starting_browser(tmp_path):
     assert isinstance(adapter, CarrierAdapter)
 
 
-def test_180_day_ui_navigation_moves_one_month_at_a_time():
+def test_180_days_needs_four_requests_because_one_response_covers_two_months():
+    # 실측: searchStartDate 하나가 그 달과 다음 달을 함께 준다
+    # (2026-09-01 -> 09-08..10-31, 2026-11-01 -> 11-01..12-31).
     assert _calendar_search_months(date(2026, 9, 9), 180) == [
         date(2026, 9, 1),
-        date(2026, 10, 1),
         date(2026, 11, 1),
-        date(2026, 12, 1),
         date(2027, 1, 1),
-        date(2027, 2, 1),
         date(2027, 3, 1),
     ]
+    assert _window_for(date(2026, 9, 1)) == (date(2026, 9, 1), date(2026, 10, 31))
 
 
-def test_empty_success_response_is_ui_no_delta_not_no_service():
+def test_empty_success_response_is_explicit_no_result():
     class Response:
         status = 200
 
@@ -103,17 +110,67 @@ def test_empty_success_response_is_ui_no_delta_not_no_service():
 
     assert JejuAirAdapter._calendar_response_state(Response()) == "empty"
 
+    cap = replace(
+        _capture(),
+        body=json.dumps({"code": "0000", "message": "SUCCESS", "data": {}}).encode(),
+    )
+    with pytest.raises(NoServiceError, match="조회 결과 없음"):
+        JejuAirAdapter(profile_dir=None).parse(cap)
+
+
+def test_days_before_the_window_belong_to_the_previous_capture():
+    """서버가 창 앞에 붙여 주는 날짜는 버린다(앞 capture가 이미 덮었다)."""
+    cap = replace(
+        _capture(),
+        req_origin="ICN",
+        req_destination="KIX",
+        req_date_from="2027-03-01",
+        req_date_to="2027-04-30",
+        request_body=CALENDAR_MAR_REQUEST,
+        body=CALENDAR_MAR.read_bytes(),
+    )
+    rows = JejuAirAdapter(profile_dir=None).parse(cap)
+
+    assert min(r.travel_date for r in rows) == "2027-03-01"
+    assert max(r.travel_date for r in rows) == "2027-04-30"
+    assert len(rows) == 61 * 2
+    assert "2027-02-28" not in {r.travel_date for r in rows}
+
+
+def test_dates_past_the_window_fail_closed():
+    payload = json.loads(CALENDAR_MAR.read_bytes())
+    for item in payload["data"]["lowfares"]["lowFareDateMarkets"]:
+        if item["departureDate"].startswith("2027-04-30"):
+            item["departureDate"] = "2027-05-01T00:00:00"
+            item["cvtDepartureDate"] = "20270501"
+    cap = replace(
+        _capture(),
+        req_date_from="2027-03-01",
+        req_date_to="2027-04-30",
+        request_body=CALENDAR_MAR_REQUEST,
+        body=json.dumps(payload).encode(),
+    )
+    with pytest.raises(ParseError, match="뒤로 넘친다"):
+        JejuAirAdapter(profile_dir=None).parse(cap)
+
+
+def test_capture_window_must_come_from_the_real_request():
+    # fetch 루프가 상상한 창이 raw에 박히면 재파싱으로도 못 고친다.
+    cap = replace(_capture(), req_date_from="2026-12-01", req_date_to="2027-03-08")
+    with pytest.raises(ParseError, match="capture 창이 실제 요청과 다르다"):
+        JejuAirAdapter(profile_dir=None).parse(cap)
+
 
 def test_parse_real_response_splits_both_directions_and_sums_total():
     rows = JejuAirAdapter(profile_dir=None).parse(_capture())
 
-    assert len(rows) == 106
+    assert len(rows) == 110
     assert {r.trip_type for r in rows} == {"RT_OUT", "RT_IN"}
     assert {(r.origin, r.destination, r.trip_type) for r in rows} == {
         ("ICN", "KIX", "RT_OUT"),
         ("KIX", "ICN", "RT_IN"),
     }
-    assert min(r.travel_date for r in rows) == "2026-09-09"
+    assert min(r.travel_date for r in rows) == "2026-09-07"
     assert max(r.travel_date for r in rows) == "2026-10-31"
 
     by_key = {(r.origin, r.destination, r.travel_date): r for r in rows}
@@ -180,7 +237,7 @@ def test_missing_one_direction_date_fails_closed():
     ]
     cap = replace(_capture(), body=json.dumps(payload).encode())
 
-    with pytest.raises(ParseError, match="날짜 범위 불완전"):
+    with pytest.raises(ParseError, match="연속이 아니다"):
         JejuAirAdapter(profile_dir=None).parse(cap)
 
 
@@ -213,15 +270,15 @@ def test_runner_keeps_one_raw_capture_but_snapshots_both_directions(conn):
     )
 
     assert summary["captures"] == 1
-    assert summary["rows"] == 106
+    assert summary["rows"] == 110
     assert conn.execute("SELECT count(*) FROM raw_capture").fetchone()[0] == 1
     snapshots = conn.execute(
         "SELECT origin, destination, n_dates, n_priced "
         "FROM route_snapshot ORDER BY origin, destination"
     ).fetchall()
     assert [tuple(row) for row in snapshots] == [
-        ("ICN", "KIX", 53, 50),
-        ("KIX", "ICN", 53, 52),
+        ("ICN", "KIX", 55, 50),
+        ("KIX", "ICN", 55, 52),
     ]
 
 
@@ -242,4 +299,4 @@ def test_one_no_service_month_does_not_hide_later_operating_month(conn):
 
     assert summary["ok"] == 1
     assert summary["no_service"] == 0
-    assert summary["rows"] == 106
+    assert summary["rows"] == 110

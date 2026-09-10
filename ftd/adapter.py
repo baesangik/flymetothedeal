@@ -185,6 +185,10 @@ class CarrierAdapter(Protocol):
     carrier: str
     #: parse 로직의 버전. 바꿀 때마다 올린다. 재파싱 결과를 구분하는 축이다.
     parser_version: str
+    #: 요청한 노선 방향에 해당하는 raw_capture.endpoint. 한 노선에서 역방향
+    #: capture도 만드는 어댑터가 있으므로, 최근 수집 기록에서 노선을 되살릴 때
+    #: 이 값으로 거른다(:func:`ftd.runner.discover_routes`).
+    primary_endpoint: str
 
     def routes(self) -> list[Route]:
         """수집 대상 노선. 추측한 노선표가 아니라 확인된 것만."""

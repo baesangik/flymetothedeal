@@ -1,8 +1,10 @@
 """진에어 한국발 일본 왕복 달력 어댑터.
 
-정상적인 화면 표시 Chrome 세션으로 예약 페이지를 연다. 노선은 출발지 선택 후
-실제로 활성화되는 일본 도착지만 사용하며, 가격은 브라우저 컨텍스트와 쿠키를
-공유하는 Playwright request context로 받는다.
+화면 표시 일반 Chrome으로 예약 페이지를 연다(:mod:`ftd.browser`). 노선은 출발지
+선택 후 실제로 활성화되는 일본 도착지만 사용하고, 가격 JSON은 **그 페이지 안에서**
+``fetch``로 받는다. Playwright의 ``context.request``는 쓰지 않는다 — 그건
+드라이버(Node)가 보내는 별개의 HTTP라서, Cloudflare를 통과하려고 정상 Chrome을
+띄운 의미가 정작 가격 요청에서 사라진다.
 
 한 노선의 왕복 달력은 날짜를 누를 때마다 서버에 묻는 구조가 아니다. 2026-09-09
 실제 화면에서 네트워크 발생 시점을 확인한 순서는 다음과 같다.
@@ -26,27 +28,31 @@
 두 HTTP payload에는 상대편 날짜가 들어 있지 않다. 소비자는
 ``in.travel_date > out.travel_date`` 조건으로 원하는 왕복 조합을 만들면 된다.
 여기서는 Step 1 경계를 지켜 조합 자체는 만들지 않는다.
+
+응답은 **파는 날짜만** 담는다. 2026-09-09 ICN->KIX 실측은 180일 창에 176개,
+2026-09-10 실측은 오늘(0910) 다음이 0912로 0911이 통째로 빠져 있었다. 빠진 날을
+그냥 버리면 "그날은 안 판다"와 "우리가 못 받았다"가 구분되지 않으므로,
+요청 창 안에서 응답에 없는 날짜는 ``amount=None`` 행으로 남기고
+``extras.absent_from_calendar=true``로 근거를 적는다(항공사가 null을 준 게
+아니라 목록에 없었다는 뜻).
+
+요청 창은 하한이다. 달력이 창보다 하루 더 멀리 오기도 하므로(실측 2026-09-10
+KIX->ICN 귀국 달력은 2027-03-09까지) 뒤로 넘친 날짜는 버리지 않고 그대로 남긴다.
+반대로 창 앞(과거)은 온 적이 없어서 fail-closed 대상이다.
 """
 
 from __future__ import annotations
 
 import json
 import re
-import shutil
-import socket
-import subprocess
-import time
-from datetime import UTC, datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from playwright.sync_api import (
-    Browser,
-    BrowserContext,
     Error as PlaywrightError,
     Page,
     TimeoutError as PlaywrightTimeoutError,
-    sync_playwright,
 )
 
 from ftd.adapter import (
@@ -57,71 +63,63 @@ from ftd.adapter import (
     RawCapture,
     Route,
 )
+from ftd.browser import (
+    BotChallengeError,
+    ChromeSession,
+    UnsupportedRequest,
+    looks_like_challenge,
+    request_in_page,
+    utc_now as _utc_now,
+)
 
 BOOKING_URL = "https://www.jinair.com/booking/index"
 FARE_ROOT = "https://fare.jinair.com"
 DEFAULT_PROFILE = Path(__file__).resolve().parent.parent / "data" / "jinair-browser"
 CALENDAR_DAYS = 180
 
-_IATA_AT_END = re.compile(r"\(([A-Z]{3})\)\s*$")
+#: 달력이 요청 창의 양 끝에 닿았는지 볼 때 허용하는 여유(일).
+#: 실측 편차는 0~1일이었다. 중간의 미판매 구멍은 정상이지만, 응답이 앞뒤로
+#: 통째로 잘려 오는 것(구조 변화/부분 응답)은 이 여유를 넘어간다.
+CALENDAR_EDGE_SLACK_DAYS = 7
+
 _DATE_KEY = re.compile(r"\d{8}\Z")
-_CHALLENGE_MARKERS = (
-    "captcha",
-    "verify you are human",
-    "checking your browser",
-    "cloudflare",
-    "challenge-platform",
-    "잠시만 기다리십시오",
-    "보안 확인",
-    "사람인지 확인",
-)
 
-
-class BotChallengeError(ParseError):
-    """CAPTCHA/봇 차단을 만났다. 우회하거나 재시도하지 않고 중단한다."""
-
-
-class UnsupportedRequest(AdapterError):
-    """아직 구현 범위가 아닌 POS/여정 종류다."""
-
-
-def _utc_now() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _looks_like_challenge(text: str) -> bool:
-    folded = text.casefold()
-    return any(marker in folded for marker in _CHALLENGE_MARKERS)
+__all__ = [
+    "BotChallengeError",
+    "JinAirAdapter",
+    "UnsupportedRequest",
+    "BOOKING_URL",
+    "FARE_ROOT",
+    "CALENDAR_DAYS",
+]
 
 
 class JinAirAdapter:
     """진에어 왕복 달력 수집기.
 
-    기본값은 화면 표시(``headless=False``) Chrome과 지속 프로필이다. 진에어가
-    CAPTCHA나 Cloudflare 확인 화면을 내면 :class:`BotChallengeError`로 즉시
-    중단한다. 자동 통과나 브라우저 지문 은폐는 하지 않는다.
+    화면 표시 Chrome과 지속 프로필만 지원한다. headless 옵션은 없다.
+    ``profile_dir=None``은 브라우저를 쓰지 않는 파서 전용 인스턴스다.
+    진에어가 CAPTCHA나 Cloudflare 확인 화면을 내면 :class:`BotChallengeError`로
+    즉시 중단한다. 자동 통과나 브라우저 지문 은폐는 하지 않는다.
     """
 
     carrier = "LJ"
-    parser_version = "jinair-calendar-1"
+    parser_version = "jinair-calendar-2"
+    #: 요청한 노선 방향에 해당하는 endpoint. calendar_rt_in은 같은 왕복의
+    #: 귀국 구간이지 별도 수집 노선이 아니다.
+    primary_endpoint = "calendar_rt_out"
 
     def __init__(
         self,
         *,
-        headless: bool = False,
         profile_dir: Path | str | None = DEFAULT_PROFILE,
         channel: str = "chrome",
         timeout_ms: int = 30_000,
     ):
-        self.headless = headless
         self.profile_dir = None if profile_dir is None else Path(profile_dir)
         self.channel = channel
         self.timeout_ms = timeout_ms
-        self._playwright = None
-        self._browser: Browser | None = None
-        self._context: BrowserContext | None = None
-        self._page: Page | None = None
-        self._chrome_process: subprocess.Popen | None = None
+        self._session: ChromeSession | None = None
         self._routes: list[Route] | None = None
         self._airport_rows: dict[str, dict] = {}
 
@@ -138,167 +136,42 @@ class JinAirAdapter:
         return False
 
     def close(self) -> None:
-        """Playwright 자원을 닫는다. 여러 노선은 닫기 전 한 세션에서 수집한다."""
-        try:
-            # CDP로 연결한 기본 context는 따로 닫지 않는다. browser.close()가
-            # 외부 Chrome까지 정상 종료한다. Playwright가 만든 임시 context만
-            # 명시적으로 닫는다.
-            if self._context is not None and self._chrome_process is None:
-                self._context.close()
-            if self._browser is not None:
-                self._browser.close()
-        finally:
-            if self._chrome_process is not None and self._chrome_process.poll() is None:
-                self._chrome_process.terminate()
-                try:
-                    self._chrome_process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    self._chrome_process.kill()
-                    self._chrome_process.wait(timeout=5)
-            if self._playwright is not None:
-                self._playwright.stop()
-        self._page = None
-        self._context = None
-        self._browser = None
-        self._chrome_process = None
-        self._playwright = None
+        """Chrome 세션을 닫는다. 여러 노선은 닫기 전 한 세션에서 수집한다."""
+        if self._session is not None:
+            self._session.close()
+            self._session = None
 
     # ------------------------------------------------------------------
     # 정상 브라우저 세션 / 노선 발견
     # ------------------------------------------------------------------
 
     def _ensure_page(self) -> Page:
-        if self._page is not None and not self._page.is_closed():
-            return self._page
+        if self._session is not None and self._session.is_open():
+            return self._session.page
 
-        self._playwright = sync_playwright().start()
-        chromium = self._playwright.chromium
-        if self.profile_dir is not None:
-            if self.headless:
-                raise AdapterError("지속 프로필은 화면 표시 일반 Chrome에서만 지원한다")
-            self._launch_regular_chrome(chromium)
-        else:
-            self._browser = chromium.launch(channel=self.channel, headless=self.headless)
-            self._context = self._browser.new_context(
-                locale="ko-KR", timezone_id="Asia/Seoul"
+        if self.profile_dir is None:
+            raise AdapterError(
+                "JinAirAdapter(profile_dir=None)은 파서 전용이다. 수집하려면 "
+                "실제 Chrome 프로필 경로가 필요하다."
             )
-            self._page = self._context.new_page()
-
-        page = self._page
-        page.set_default_timeout(self.timeout_ms)
-        response = None
+        self._session = ChromeSession(
+            profile_dir=self.profile_dir,
+            start_url=BOOKING_URL,
+            channel=self.channel,
+            timeout_ms=self.timeout_ms,
+        )
+        page = self._session.start()
         try:
-            # 일반 Chrome은 프로세스 시작 인자로 BOOKING_URL을 이미 탐색한다.
-            # 연결한 뒤 같은 URL을 Playwright로 다시 goto하면 Cloudflare가 그
-            # 두 번째 탐색을 자동화 요청으로 판정하므로 최초 탐색을 그대로 쓴다.
-            if self._chrome_process is None:
-                response = page.goto(
-                    BOOKING_URL, wait_until="domcontentloaded", timeout=self.timeout_ms
-                )
+            # Chrome이 프로세스 시작 인자로 BOOKING_URL을 이미 탐색했다. 연결한 뒤
+            # 같은 URL을 Playwright로 다시 goto하면 Cloudflare가 그 두 번째 탐색을
+            # 자동화 요청으로 판정하므로 최초 탐색을 그대로 쓴다.
             page.locator("#tab-round-trip-button").wait_for(
                 state="visible", timeout=self.timeout_ms
             )
         except (PlaywrightError, PlaywrightTimeoutError) as exc:
-            self._raise_page_failure(page, exc)
-
-        if response is not None and response.status in (403, 429):
-            raise BotChallengeError(
-                f"진에어 예약 페이지 HTTP {response.status}; 재시도하지 않고 중단"
-            )
-        self._assert_no_challenge(page)
+            self._session.raise_page_failure("진에어", exc)
+        self._session.assert_no_challenge("진에어")
         return page
-
-    @staticmethod
-    def _free_debug_port() -> int:
-        """localhost에서 Chrome DevTools용 임시 포트를 고른다."""
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            return sock.getsockname()[1]
-
-    def _chrome_executable(self) -> str:
-        """Playwright channel 이름에 대응하는 설치된 Chrome 실행 파일."""
-        candidates = {
-            "chrome": ("google-chrome", "google-chrome-stable"),
-            "chrome-beta": ("google-chrome-beta",),
-            "chrome-dev": ("google-chrome-unstable",),
-        }.get(self.channel, (self.channel,))
-        for candidate in candidates:
-            executable = shutil.which(candidate)
-            if executable is not None:
-                return executable
-        raise AdapterError(
-            f"Chrome channel={self.channel!r} 실행 파일을 찾지 못했다: {', '.join(candidates)}"
-        )
-
-    def _launch_regular_chrome(self, chromium) -> None:
-        """일반 Chrome을 먼저 띄운 뒤 CDP로 붙는다.
-
-        Playwright의 ``launch_persistent_context``로 시작한 Chrome은 진에어의
-        Cloudflare Managed Challenge에 걸렸지만, 같은 머신의 일반 Chrome은
-        통과했다. UA나 webdriver 값을 숨기지 않고 Chrome의 정상 시작 경로만
-        사용한다. 전용 프로필은 그대로라 쿠키/로컬 저장소도 다음 실행에 남는다.
-        """
-        assert self.profile_dir is not None
-        self.profile_dir.mkdir(parents=True, exist_ok=True)
-        port = self._free_debug_port()
-        self._chrome_process = subprocess.Popen(
-            [
-                self._chrome_executable(),
-                f"--remote-debugging-port={port}",
-                "--remote-debugging-address=127.0.0.1",
-                f"--user-data-dir={self.profile_dir}",
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--lang=ko-KR",
-                BOOKING_URL,
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-
-        endpoint = f"http://127.0.0.1:{port}"
-        deadline = time.monotonic() + self.timeout_ms / 1000
-        last_error: Exception | None = None
-        while time.monotonic() < deadline:
-            if self._chrome_process.poll() is not None:
-                raise AdapterError(
-                    f"일반 Chrome이 시작 중 종료됐다(rc={self._chrome_process.returncode})"
-                )
-            try:
-                self._browser = chromium.connect_over_cdp(endpoint, timeout=1_000)
-                break
-            except (PlaywrightError, PlaywrightTimeoutError) as exc:
-                last_error = exc
-                time.sleep(0.1)
-        else:
-            raise AdapterError(f"일반 Chrome DevTools 연결 실패: {last_error}")
-
-        if not self._browser.contexts:
-            raise AdapterError("일반 Chrome에 기본 browser context가 없다")
-        self._context = self._browser.contexts[0]
-        self._page = self._context.pages[0] if self._context.pages else self._context.new_page()
-
-    def _raise_page_failure(self, page: Page, exc: Exception) -> None:
-        try:
-            title = page.title()
-            content = page.content()[:200_000]
-        except PlaywrightError:
-            title, content = "", ""
-        if _looks_like_challenge(f"{title}\n{content}"):
-            raise BotChallengeError(
-                "진에어 CAPTCHA/Cloudflare 확인 화면 감지; 재시도하지 않고 중단"
-            ) from exc
-        raise AdapterError(f"진에어 예약 페이지 초기화 실패: {exc}") from exc
-
-    def _assert_no_challenge(self, page: Page) -> None:
-        title = page.title()
-        marker_count = page.locator(
-            "iframe[src*='captcha' i], [id*='captcha' i], [class*='captcha' i]"
-        ).count()
-        if marker_count or _looks_like_challenge(title):
-            raise BotChallengeError(
-                "진에어 CAPTCHA/Cloudflare 확인 화면 감지; 재시도하지 않고 중단"
-            )
 
     @staticmethod
     def _visible(locator):
@@ -325,7 +198,7 @@ class JinAirAdapter:
             # 진에어 UI는 첫 클릭이 포커스만 주는 경우가 있다.
             button.click()
             layer.wait_for(state="visible", timeout=self.timeout_ms)
-        self._assert_no_challenge(page)
+        self._session.assert_no_challenge("진에어")
         return layer
 
     def _close_airport_layer(self, layer) -> None:
@@ -451,7 +324,7 @@ class JinAirAdapter:
             self._request_capture(page, o, d, "calendar_rt_out"),
         ]
         if captures[0].http_status in (403, 429) or (
-            captures[0].body and _looks_like_challenge(captures[0].body.decode("utf-8", "ignore"))
+            captures[0].body and looks_like_challenge(captures[0].body.decode("utf-8", "ignore"))
         ):
             return captures
         # URL 및 정규화 가격 행의 구간 방향은 실제 귀국편인 d->o로 기록한다.
@@ -460,7 +333,6 @@ class JinAirAdapter:
         return captures
 
     def _request_capture(self, page: Page, o: str, d: str, endpoint: str) -> RawCapture:
-        assert self._context is not None
         url = f"{FARE_ROOT}/{o}{d}/RT/KOR/KRW/totalamounts.json"
         today = datetime.now(ZoneInfo("Asia/Seoul")).date()
         common = dict(
@@ -478,12 +350,7 @@ class JinAirAdapter:
             parser_version=self.parser_version,
         )
         try:
-            response = self._context.request.get(
-                url,
-                headers={"Referer": BOOKING_URL},
-                timeout=self.timeout_ms,
-                fail_on_status_code=False,
-            )
+            response = request_in_page(page, url, timeout_ms=self.timeout_ms)
             return RawCapture(
                 **common,
                 http_status=response.status,
@@ -496,7 +363,7 @@ class JinAirAdapter:
     def parse(self, cap: RawCapture) -> list[PriceObs]:
         if cap.body is None:
             raise ParseError("본문 없는 capture는 파싱할 수 없다")
-        if cap.http_status in (403, 429) or _looks_like_challenge(
+        if cap.http_status in (403, 429) or looks_like_challenge(
             cap.body.decode("utf-8", "ignore")
         ):
             raise BotChallengeError(
@@ -517,9 +384,9 @@ class JinAirAdapter:
             # 이 route-specific endpoint의 정상 스키마에서 []는 판매일 0건의 명시다.
             raise NoServiceError(f"{cap.req_origin}->{cap.req_destination}: 가격 배열 []")
 
+        window_from, window_to = self._request_window(cap)
         row_trip_type = "RT_OUT" if cap.endpoint == "calendar_rt_out" else "RT_IN"
-        rows: list[PriceObs] = []
-        seen_dates: set[str] = set()
+        priced: dict[str, int] = {}
         for index, item in enumerate(payload):
             if not isinstance(item, dict) or len(item) != 1:
                 raise ParseError(f"진에어 달력 item[{index}]가 1키 객체가 아니다")
@@ -527,24 +394,79 @@ class JinAirAdapter:
             if not isinstance(raw_date, str) or not _DATE_KEY.fullmatch(raw_date):
                 raise ParseError(f"진에어 달력 item[{index}] 날짜={raw_date!r}")
             try:
-                travel_date = datetime.strptime(raw_date, "%Y%m%d").date().isoformat()
+                travel_date = datetime.strptime(raw_date, "%Y%m%d").date()
             except ValueError as exc:
                 raise ParseError(f"진에어 달력 item[{index}] 잘못된 날짜={raw_date!r}") from exc
-            if travel_date in seen_dates:
-                raise ParseError(f"진에어 달력 중복 날짜={travel_date}")
-            seen_dates.add(travel_date)
+            if travel_date.isoformat() in priced:
+                raise ParseError(f"진에어 달력 중복 날짜={travel_date.isoformat()}")
+            if travel_date < window_from:
+                # 지난 날짜는 온 적이 없다. 오면 창 계산이나 응답이 틀린 것이다.
+                raise ParseError(
+                    f"진에어 달력 item[{index}] 날짜 {travel_date.isoformat()}가 "
+                    f"요청 창 시작 {window_from.isoformat()}보다 앞이다"
+                )
+            priced[travel_date.isoformat()] = amount
 
+        self._assert_covers_window(cap, priced, window_from, window_to)
+
+        # 귀국 달력은 출국 달력보다 하루 더 오기도 한다(실측 2026-09-10 KIX->ICN:
+        # 2027-03-09). 요청 창은 "최소한 여기까지는 와야 한다"는 하한이고, 응답이
+        # 더 멀리 가면 그 날짜도 그대로 남긴다.
+        last_row_date = max(window_to, date.fromisoformat(max(priced)))
+        rows: list[PriceObs] = []
+        current = window_from
+        while current <= last_row_date:
+            key = current.isoformat()
+            listed = key in priced
             rows.append(
                 PriceObs(
                     carrier=self.carrier,
                     origin=cap.req_origin,
                     destination=cap.req_destination,
-                    travel_date=travel_date,
+                    travel_date=key,
                     trip_type=row_trip_type,
                     point_of_sale=cap.req_pos,
                     currency=cap.req_currency,
                     price_kind="calendar",
-                    amount=amount,
+                    amount=priced[key] if listed else None,
+                    # 항공사가 null을 준 게 아니라 달력 목록에 그 날짜가 아예
+                    # 없었다는 뜻이다. 응답에 있던 값과 절대 섞지 않는다.
+                    extras={} if listed else {"absent_from_calendar": True},
                 )
             )
+            current += timedelta(days=1)
         return rows
+
+    @staticmethod
+    def _request_window(cap: RawCapture) -> tuple[date, date]:
+        try:
+            window_from = date.fromisoformat(cap.req_date_from)
+            window_to = date.fromisoformat(cap.req_date_to)
+        except (TypeError, ValueError) as exc:
+            raise ParseError(
+                f"진에어 capture 요청 창이 잘못됐다: {cap.req_date_from}..{cap.req_date_to}"
+            ) from exc
+        if window_from > window_to:
+            raise ParseError(
+                f"진에어 capture 요청 창이 역전됐다: {cap.req_date_from}..{cap.req_date_to}"
+            )
+        return window_from, window_to
+
+    @staticmethod
+    def _assert_covers_window(cap: RawCapture, priced: dict[str, int],
+                              window_from: date, window_to: date) -> None:
+        """달력이 요청 창의 양 끝에 닿았는지 본다.
+
+        중간이 비는 건 정상이다(그날은 안 판다). 앞이나 뒤가 통째로 잘려 오는
+        것은 구조 변화나 부분 응답이므로 fail-closed 대상이다.
+        """
+        slack = timedelta(days=CALENDAR_EDGE_SLACK_DAYS)
+        first = date.fromisoformat(min(priced))
+        last = date.fromisoformat(max(priced))
+        if first > window_from + slack or last < window_to - slack:
+            raise ParseError(
+                f"진에어 달력이 요청 창을 덮지 않는다 "
+                f"({cap.req_origin}->{cap.req_destination}): "
+                f"응답 {first.isoformat()}..{last.isoformat()}, "
+                f"요청 {window_from.isoformat()}..{window_to.isoformat()}"
+            )

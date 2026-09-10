@@ -22,9 +22,10 @@
 | `schema.sql` | DDL. append-only/불변을 트리거로, `amount>0`을 CHECK로 강제 |
 | `ftd/db.py` | SQLite 접근. flock 단일 writer, 원본 gzip 저장/복원 |
 | `ftd/adapter.py` | 어댑터 경계. `Route` / `RawCapture` / `PriceObs` / `CarrierAdapter` |
-| `ftd/jinair_adapter.py` | 정상 Playwright Chrome 세션, 한국발 일본 왕복 노선 발견/달력 수집 |
-| `ftd/jejuair_adapter.py` | 정상 Chrome 메인 예약 UI, 제주항공 한국발 일본 왕복 노선/달력 |
-| `ftd/runner.py` | 수집 러너와 재파싱, 미운항 카나리아 |
+| `ftd/browser.py` | 어댑터 공용 실제(화면 표시) Chrome 세션, 봇 차단 감지, 페이지 안 요청 |
+| `ftd/jinair_adapter.py` | 진에어 한국발 일본 왕복 노선 발견/달력 수집 |
+| `ftd/jejuair_adapter.py` | 제주항공 메인 예약 UI, 한국발 일본 왕복 노선/달력 |
+| `ftd/runner.py` | 수집 러너와 재파싱, 노선 탐색 폴백, 미운항 카나리아 |
 | `ftd/collect_all.py` | 등록된 모든 항공사 어댑터를 순차 실행하는 진입점 |
 | `ftd/web.py` / `ftd/web.html` | 저장된 최신 가격을 읽기 전용으로 조회하는 FastAPI/API 화면 |
 
@@ -64,9 +65,13 @@ trip_type, point_of_sale, currency, price_kind
 `JinAirAdapter` 의 현재 범위는 한국 POS/KRW의 한국→일본 왕복이다.
 편도는 후순위로 둡다.
 
-* 기본으로 화면을 표시하는 시스템 Chrome과 `data/jinair-browser/` 지속
-  프로필을 쓴다. 일반 Chrome을 먼저 시작하고 Playwright가 CDP로 연결한다.
-  헤드리스 사용을 기본값으로 두지 않는다.
+* 화면을 표시하는 시스템 Chrome과 `data/jinair-browser/` 지속 프로필만
+  쓴다. 일반 Chrome을 먼저 시작하고 Playwright가 CDP로 연결한다. 헤드리스
+  옵션은 없다(`ftd/browser.py`).
+* 가격 JSON도 **그 페이지 안에서** `fetch`로 받는다. Playwright의
+  `context.request`는 드라이버(Node)가 보내는 별개의 HTTP라서 쿠키만 같고
+  TLS/헤더 지문은 Chrome이 아니다 — 정상 Chrome을 띄운 의미가 정작 가격
+  요청에서 사라지므로 쓰지 않는다.
 * CAPTCHA/Cloudflare 확인 화면이나 HTTP 403/429를 보면 우회·자동
   재시도 없이 `BotChallengeError`로 중단한다.
 * 첫 페이지의 공항 선택 데이터로 한국 출발지별 활성 일본 도착지를
@@ -80,6 +85,11 @@ trip_type, point_of_sale, currency, price_kind
 {O}{D}/RT/KOR/KRW/totalamounts.json  -> RT_OUT 약 180일
 {D}{O}/RT/KOR/KRW/totalamounts.json  -> RT_IN  약 180일
 ```
+
+응답은 파는 날짜만 담는다(180일 창에 176~178개). 빠진 날은 버리지 않고
+`amount=NULL` + `extras.absent_from_calendar=true` 행으로 남겨서 "그날은 안
+판다"와 "우리가 못 받았다"를 구분한다. 요청 창은 하한이라 달력이 하루 더 멀리
+오면(귀국 달력 실측) 그 날짜도 그대로 남긴다.
 
 달력 월 이동이나 날짜 버튼 클릭에는 추가 가격 요청이 없다. 브라우저
 세션과 노선 목록은 어댑터 인스턴스 하나를 닫지 않고 재사용해야 한다.
@@ -95,9 +105,9 @@ trip_type, point_of_sale, currency, price_kind
 
 `JejuAirAdapter`도 한국 POS/KRW의 한국→일본 왕복 달력을 수집한다. 기본값은
 화면 표시 시스템 Chrome과 `data/jejuair-browser/` 지속 프로필이다. 메인 왕복
-예약 카드에서 출발지와 도착지를 실제로 클릭하고, 열린 달력의 다음 달 버튼을
-한 번씩 눌러 화면이 보낸 응답을 캡처한다. 브라우저 밖 요청이나 페이지 안에서
-직접 만든 `fetch` 요청은 사용하지 않는다.
+예약 카드에서 출발지와 도착지를 실제로 클릭하고, 화면이 보낸
+`searchlowestFareCalendar.json` 응답을 그대로 캡처한다. 브라우저 밖 요청은
+사용하지 않는다.
 
 노선도 같은 예약 카드의 공항 선택 UI에서 읽는다. `서울(모든 공항)` 같은 광역
 선택지와 편도 전용 도착지를 제외하고, 각 한국 출발 공항을 클릭했을 때 일본
@@ -109,12 +119,23 @@ CJU/GMP/ICN/PUS 출발 38개 일본 노선을 확인했다.
 `fareAmount + taxesAndFeesAmount`이고, `lowestFareAmount`가 없으면서
 `noFlights=false`면 마감, `noFlights=true`면 명시적 미운항이다.
 
-응답 하나가 보통 요청 월과 다음 월을 함께 주더라도 UI는 한 달씩 이동해야 한다.
-2026-09-09 CJU→KIX 실측에서는 최초 9월 요청과 10/11/12/1/2월 이동까지 총
-6회로 2027-03-07을 덮었다. 11월과 1월 이동은 정상 `data:{}` 응답이었고 다음
-월 응답에서 다시 두 달치가 왔다. 빈 성공 응답은 미운항으로 해석하지 않고 다음
-달로 계속 이동한다. 가격 데이터가 추가 범위를 덮은 응답만 서로 겹치지 않는
-날짜 범위로 보존하고, 파서가 마지막에 양방향의 모든 날짜가 있는지 검증한다.
+요청 본문의 `searchStartDate`는 달력이 보여주는 첫 달의 1일이고, 응답은 그
+달과 다음 달을 함께 준다(2026-09-10 ICN→KIX 실측: `2026-09-01` → 09-08..10-31,
+`2026-11-01` → 11-01..12-31, `2027-01-01` → 01-01..02-28). 달력의 "다음 달"
+화살표는 한 달씩만 움직이므로 그것만 누르면 두 달치를 받아놓고 한 달만 쓰게
+된다. 그래서 날짜를 두 달 뒤로 다시 선택한 뒤 화면이 스스로 재조회하게 한다.
+180일이면 노선당 4회다(ICN→KIX 실측: 2026-09-08..2027-04-30).
+
+capture의 `req_date_from`/`req_date_to`는 루프가 정한 값이 아니라 실제 POST
+본문의 `searchStartDate`에서 만든다. 파서가 그 창을 응답과 대조하므로 fetch가
+창을 잘못 상상해도 raw에 거짓 창이 박히지 않는다. 응답이 창 앞에 며칠 더
+붙여 주면(실측: `2027-01-01` 응답에 `2026-12-31`) 앞 capture가 이미 덮은
+날짜이므로 버린다.
+
+사이트는 응답을 60분간 localStorage에 캐시하고 캐시가 있으면 요청 자체를
+보내지 않는다. 프로필이 지속되므로 매 요청 전에 `lowfareCalendar_*` 키를 지운다.
+`code:"0000"`인데 `data:{}`인 응답은 사이트 자체 주석대로 "조회 결과 없음"의
+명시이므로 raw로 저장한 뒤 `NoServiceError`로 남긴다.
 
 왕복 방향별 가격의 다구간 재사용도 실제 화면에서 확인했다. 같은 날짜/항공편의
 부산→오사카 117,300원과 오사카→인천 355,200원이 왕복 구성가격과 다구간
@@ -175,6 +196,13 @@ fetch  ->  raw 커밋  ->  parse  ->  rows 커밋
 
 raw를 먼저 커밋해야 파서가 터져도 응답이 남는다. 남아 있으면
 `runner.reparse()`로 재수집 없이 다시 파싱한다.
+
+노선 탐색(`adapter.routes()`)은 DOM에 가장 많이 기대는 단계이고, 여기서 죽으면
+원본을 한 건도 못 남긴 채 그날 수집 전체가 사라진다. 그래서 탐색이 실패하면
+최근 `runner.ROUTE_FALLBACK_MAX_AGE_DAYS`일 안에 **실제로 수집한** 노선
+(`raw_capture`의 `req_origin`/`req_destination`)으로 이어간다. 추측한 노선표는
+쓰지 않고, 폴백일 때는 공항 마스터도 건드리지 않으며 summary에
+`routes_from: "cache"`로 남는다. 봇 차단(`BotChallengeError`)은 폴백하지 않는다.
 
 ## 하드 룰
 
