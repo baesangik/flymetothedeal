@@ -82,13 +82,15 @@ from ftd.adapter import (
     PriceObs,
     RawCapture,
     Route,
+    assert_parsable,
+    capture_fields,
+    require_supported,
 )
 from ftd.browser import (
     BotChallengeError,
-    ChromeSession,
+    ChromeAdapter,
+    Overlay,
     UnsupportedRequest,
-    looks_like_challenge,
-    utc_now as _utc_now,
 )
 
 BOOKING_URL = "https://www.jejuair.net/ko/main/base/index.do#a"
@@ -97,6 +99,8 @@ CALENDAR_URL = (
 )
 DEFAULT_PROFILE = Path(__file__).resolve().parent.parent / "data" / "jejuair-browser"
 CALENDAR_DAYS = 180
+#: 메인 카드 클릭을 막는 지연 프로모션 팝업의 닫기 버튼("오늘 하루 보지 않기").
+PROMO_CLOSE = "#btn-close-nday"
 #: 응답 1회가 덮는 달 수. 그래서 검색 월도 이 간격으로 건너뛴다.
 MONTHS_PER_RESPONSE = 2
 
@@ -147,7 +151,7 @@ def _calendar_search_months(today: date, days: int = CALENDAR_DAYS) -> list[date
     return months
 
 
-class JejuAirAdapter:
+class JejuAirAdapter(ChromeAdapter):
     """제주항공 한국 POS/KRW 한국발 일본 왕복 달력 수집기.
 
     화면 표시 Chrome과 지속 프로필만 지원한다. headless 옵션은 없다.
@@ -159,6 +163,11 @@ class JejuAirAdapter:
     #: 요청한 노선 방향에 해당하는 endpoint.
     primary_endpoint = "calendar_rt"
 
+    label = "제주항공"
+    booking_url = BOOKING_URL
+    #: 팝업은 페이지가 준비된 뒤 늦게 뜬다. 그래서 잠깐 기다려 본다.
+    overlays = (Overlay(PROMO_CLOSE, "프로모션 팝업", appear_timeout_ms=5_000),)
+
     def __init__(
         self,
         *,
@@ -167,73 +176,15 @@ class JejuAirAdapter:
         timeout_ms: int = 30_000,
         calendar_days: int = CALENDAR_DAYS,
     ):
-        self.profile_dir = None if profile_dir is None else Path(profile_dir)
-        self.channel = channel
-        self.timeout_ms = timeout_ms
+        super().__init__(profile_dir=profile_dir, channel=channel, timeout_ms=timeout_ms)
         self.calendar_days = calendar_days
-        self._session: ChromeSession | None = None
-        self._routes: list[Route] | None = None
-        self._airport_rows: dict[str, dict] = {}
-        self._popup_checked = False
-
-    def __enter__(self) -> "JejuAirAdapter":
-        try:
-            self._ensure_page()
-            return self
-        except Exception:
-            self.close()
-            raise
-
-    def __exit__(self, *exc) -> bool:
-        self.close()
-        return False
-
-    def close(self) -> None:
-        if self._session is not None:
-            self._session.close()
-            self._session = None
 
     # ------------------------------------------------------------------
     # 정상 Chrome 세션
     # ------------------------------------------------------------------
 
-    def _ensure_page(self) -> Page:
-        if self._session is not None and self._session.is_open():
-            return self._session.page
-
-        if self.profile_dir is None:
-            raise AdapterError(
-                "JejuAirAdapter(profile_dir=None)은 파서 전용이다. 수집하려면 "
-                "실제 Chrome 프로필 경로가 필요하다."
-            )
-        self._session = ChromeSession(
-            profile_dir=self.profile_dir,
-            start_url=BOOKING_URL,
-            channel=self.channel,
-            timeout_ms=self.timeout_ms,
-        )
-        page = self._session.start()
-        try:
-            page.get_by_text("항공권 예매", exact=True).first.wait_for(
-                state="visible", timeout=self.timeout_ms
-            )
-        except (PlaywrightError, PlaywrightTimeoutError) as exc:
-            self._session.raise_page_failure("제주항공", exc)
-        self._session.assert_no_challenge("제주항공")
-        self._dismiss_optional_popup(page)
-        return page
-
-    def _dismiss_optional_popup(self, page: Page) -> None:
-        """메인 카드 클릭을 막는 지연 프로모션 팝업을 최초 한 번만 닫는다."""
-        if self._popup_checked:
-            return
-        self._popup_checked = True
-        close = page.locator("#btn-close-nday")
-        try:
-            close.wait_for(state="visible", timeout=5_000)
-        except PlaywrightTimeoutError:
-            return
-        close.click()
+    def _ready_locator(self, page: Page):
+        return page.get_by_text("항공권 예매", exact=True).first
 
     @staticmethod
     def _visible_station_buttons(page: Page, station_type: str):
@@ -368,23 +319,12 @@ class JejuAirAdapter:
         self._routes = sorted(set(routes), key=lambda route: (route.origin, route.destination))
         return list(self._routes)
 
-    def airport_rows(self) -> list[dict]:
-        self.routes()
-        return [self._airport_rows[key] for key in sorted(self._airport_rows)]
-
     # ------------------------------------------------------------------
     # 달력 fetch
     # ------------------------------------------------------------------
 
     def fetch(self, o: str, d: str, trip_type: str, pos: str) -> list[RawCapture]:
-        if trip_type != "RT":
-            raise UnsupportedRequest("현재 JejuAirAdapter는 한국발 일본 왕복(RT)만 지원한다")
-        if pos != "KOR":
-            raise UnsupportedRequest("현재 JejuAirAdapter의 POS는 KOR만 지원한다")
-        if Route(self.carrier, o, d) not in set(self.routes()):
-            raise UnsupportedRequest(
-                f"제주항공 응답에서 확인되지 않은 한국발 일본 노선: {o}->{d}"
-            )
+        require_supported(self, o, d, trip_type, pos, label=self.label)
 
         page = self._ensure_page()
         today = datetime.now(ZoneInfo("Asia/Seoul")).date()
@@ -559,20 +499,10 @@ class JejuAirAdapter:
     def _capture_common(
         self, o: str, d: str, date_from: date, date_to: date
     ) -> dict:
-        return dict(
-            carrier=self.carrier,
-            endpoint="calendar_rt",
-            captured_at=_utc_now(),
-            request_url=CALENDAR_URL,
-            request_method="POST",
-            req_origin=o,
-            req_destination=d,
-            req_trip_type="RT",
-            req_pos="KOR",
-            req_currency="KRW",
-            req_date_from=date_from.isoformat(),
-            req_date_to=date_to.isoformat(),
-            parser_version=self.parser_version,
+        return capture_fields(
+            self, endpoint="calendar_rt", request_url=CALENDAR_URL,
+            request_method="POST", o=o, d=d,
+            date_from=date_from, date_to=date_to,
         )
 
     def _response_capture(self, response, o: str, d: str,
@@ -698,17 +628,7 @@ class JejuAirAdapter:
             )
 
     def parse(self, cap: RawCapture) -> list[PriceObs]:
-        if cap.body is None:
-            raise ParseError("본문 없는 capture는 파싱할 수 없다")
-        text = cap.body.decode("utf-8", "ignore")
-        if cap.http_status in (403, 429) or looks_like_challenge(text):
-            raise BotChallengeError(
-                f"{cap.request_url}: HTTP {cap.http_status} 차단/확인 화면; 중단"
-            )
-        if cap.http_status != 200:
-            raise ParseError(f"{cap.request_url}: HTTP {cap.http_status}")
-        if cap.endpoint != "calendar_rt":
-            raise ParseError(f"알 수 없는 제주항공 endpoint={cap.endpoint!r}")
+        assert_parsable(cap, {"calendar_rt"}, label=self.label)
         self._validate_request_body(cap)
         window_from, window_to = self._capture_window(cap)
 

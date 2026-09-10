@@ -63,14 +63,18 @@ from ftd.adapter import (
     PriceObs,
     RawCapture,
     Route,
+    assert_parsable,
+    capture_fields,
+    require_supported,
 )
 from ftd.browser import (
     BotChallengeError,
-    ChromeSession,
+    ChromeAdapter,
+    Overlay,
     UnsupportedRequest,
+    describe_click_blocker,
     looks_like_challenge,
     request_in_page,
-    utc_now as _utc_now,
 )
 
 BOOKING_URL = "https://www.jinair.com/booking/index"
@@ -87,14 +91,13 @@ _DATE_KEY = re.compile(r"\d{8}\Z")
 
 log = logging.getLogger("ftd.jinair")
 
-#: 상단 고정 공지 티커. 2026-09-10 실측: ``position: fixed``, ``z-index: 105``,
-#: body 직속, 화면 맨 위 40px을 덮는다. 사이트 자체 닫기 버튼의 onclick이
-#: ``hideTopNotice()``다.
-TOP_NOTICE = "#topNotice"
 #: 공항 선택 레이어. 처음 열 때 DOM에 생기고 그다음부터는 ``show`` 클래스로
 #: 토글된다. 열려 있는 동안 ``position: fixed``, ``z-index: 100``으로 **화면
 #: 전체**를 덮는다.
 AIRPORT_LAYER = "#layer--select-airport-layer"
+#: 상단 고정 공지 티커. 2026-09-10 실측: ``position: fixed``, ``z-index: 105``,
+#: body 직속, 화면 맨 위 40px을 덮는다. 닫기 버튼의 onclick이 ``hideTopNotice()``다.
+TOP_NOTICE_CLOSE = "#topNotice button[onclick^='hideTopNotice']"
 
 __all__ = [
     "BotChallengeError",
@@ -106,7 +109,7 @@ __all__ = [
 ]
 
 
-class JinAirAdapter:
+class JinAirAdapter(ChromeAdapter):
     """진에어 왕복 달력 수집기.
 
     화면 표시 Chrome과 지속 프로필만 지원한다. headless 옵션은 없다.
@@ -121,6 +124,10 @@ class JinAirAdapter:
     #: 귀국 구간이지 별도 수집 노선이 아니다.
     primary_endpoint = "calendar_rt_out"
 
+    label = "진에어"
+    booking_url = BOOKING_URL
+    overlays = (Overlay(TOP_NOTICE_CLOSE, "상단 공지 티커"),)
+
     def __init__(
         self,
         *,
@@ -128,62 +135,14 @@ class JinAirAdapter:
         channel: str = "chrome",
         timeout_ms: int = 30_000,
     ):
-        self.profile_dir = None if profile_dir is None else Path(profile_dir)
-        self.channel = channel
-        self.timeout_ms = timeout_ms
-        self._session: ChromeSession | None = None
-        self._routes: list[Route] | None = None
-        self._airport_rows: dict[str, dict] = {}
-
-    def __enter__(self) -> "JinAirAdapter":
-        try:
-            self._ensure_page()
-            return self
-        except Exception:
-            self.close()
-            raise
-
-    def __exit__(self, *exc) -> bool:
-        self.close()
-        return False
-
-    def close(self) -> None:
-        """Chrome 세션을 닫는다. 여러 노선은 닫기 전 한 세션에서 수집한다."""
-        if self._session is not None:
-            self._session.close()
-            self._session = None
+        super().__init__(profile_dir=profile_dir, channel=channel, timeout_ms=timeout_ms)
 
     # ------------------------------------------------------------------
     # 정상 브라우저 세션 / 노선 발견
     # ------------------------------------------------------------------
 
-    def _ensure_page(self) -> Page:
-        if self._session is not None and self._session.is_open():
-            return self._session.page
-
-        if self.profile_dir is None:
-            raise AdapterError(
-                "JinAirAdapter(profile_dir=None)은 파서 전용이다. 수집하려면 "
-                "실제 Chrome 프로필 경로가 필요하다."
-            )
-        self._session = ChromeSession(
-            profile_dir=self.profile_dir,
-            start_url=BOOKING_URL,
-            channel=self.channel,
-            timeout_ms=self.timeout_ms,
-        )
-        page = self._session.start()
-        try:
-            # Chrome이 프로세스 시작 인자로 BOOKING_URL을 이미 탐색했다. 연결한 뒤
-            # 같은 URL을 Playwright로 다시 goto하면 Cloudflare가 그 두 번째 탐색을
-            # 자동화 요청으로 판정하므로 최초 탐색을 그대로 쓴다.
-            page.locator("#tab-round-trip-button").wait_for(
-                state="visible", timeout=self.timeout_ms
-            )
-        except (PlaywrightError, PlaywrightTimeoutError) as exc:
-            self._session.raise_page_failure("진에어", exc)
-        self._session.assert_no_challenge("진에어")
-        return page
+    def _ready_locator(self, page: Page):
+        return page.locator("#tab-round-trip-button")
 
     @staticmethod
     def _visible(locator):
@@ -201,37 +160,6 @@ class JinAirAdapter:
             raise AdapterError("왕복 출발지/도착지 버튼 구조가 바뀌었다")
         return self._visible(origins), self._visible(destinations)
 
-    def _dismiss_top_notice(self, page: Page) -> None:
-        """상단 고정 공지 티커를 닫는다.
-
-        ``#topNotice``는 body 직속 ``position: fixed`` 바(z-index 105)라서,
-        Playwright가 버튼을 화면 안으로 스크롤한 결과 버튼이 그 40px 아래로
-        들어가면 클릭을 가로챈다. 2026-09-10 수집 실패 로그의 그 문장이다::
-
-            <u>국내선 유류할증료 안내 (2026년 10월)</u> from
-            <div id="topNotice" ...> subtree intercepts pointer events
-
-        z-index가 공항 레이어(100)보다 높아서 레이어를 열어도 그대로 남는다.
-        사이트가 그 바를 닫는 함수(``hideTopNotice()``)를 닫기 버튼에 달아두었고,
-        그 버튼 위에는 아무것도 없으므로 버튼을 그대로 누른다.
-
-        닫기에 실패해도 수집을 중단하지는 않는다. 티커는 화면 맨 위만 가리므로
-        클릭이 그대로 되는 경우가 많고, 노선 탐색이 끝내 실패하면 러너가 최근
-        수집 기록으로 이어간다(:func:`ftd.runner.discover_routes`).
-        """
-        notice = page.locator(TOP_NOTICE)
-        if not notice.count() or not notice.is_visible():
-            return
-        close_button = notice.locator("button[onclick^='hideTopNotice']")
-        if close_button.count() != 1:
-            log.warning("진에어 상단 공지 티커 닫기 버튼 구조가 바뀌었다(%s)", TOP_NOTICE)
-            return
-        try:
-            close_button.click(timeout=5_000)
-            notice.wait_for(state="hidden", timeout=5_000)
-        except (PlaywrightError, PlaywrightTimeoutError) as exc:
-            log.warning("진에어 상단 공지 티커를 닫지 못했다: %s", exc)
-
     def _open_airport_layer(self, button, page: Page):
         """공항 선택 레이어를 연다.
 
@@ -240,12 +168,21 @@ class JinAirAdapter:
         가로채고, 30초를 기다리다 죽는다(2026-09-10 실패 로그). 열려 있으면
         누르지 말고 먼저 닫는다. 어느 필드를 위한 레이어인지 알 수 없으므로
         그대로 재사용하지 않는다.
+
+        공지 티커(z-index 105)는 레이어보다도 위에 있어서 매번 확인한다.
         """
         layer = page.locator(AIRPORT_LAYER)
         if layer.count() and layer.is_visible():
             self._close_airport_layer(layer)
-        self._dismiss_top_notice(page)
-        button.click()
+        self._dismiss_overlays(page)
+        try:
+            button.click()
+        except PlaywrightTimeoutError as exc:
+            blocker = describe_click_blocker(page, button)
+            raise AdapterError(
+                f"진에어 공항 선택 버튼을 누르지 못했다"
+                + (f" — {blocker}이(가) 덮고 있다" if blocker else "")
+            ) from exc
         try:
             layer.wait_for(state="visible", timeout=2_000)
         except PlaywrightTimeoutError:
@@ -355,22 +292,12 @@ class JinAirAdapter:
         self._routes = sorted(set(routes), key=lambda r: (r.origin, r.destination))
         return list(self._routes)
 
-    def airport_rows(self) -> list[dict]:
-        """진에어 공항 선택 데이터에서 실제 수집 노선에 필요한 공항만 돌려준다."""
-        self.routes()
-        return [self._airport_rows[k] for k in sorted(self._airport_rows)]
-
     # ------------------------------------------------------------------
     # 가격 fetch / 순수 parse
     # ------------------------------------------------------------------
 
     def fetch(self, o: str, d: str, trip_type: str, pos: str) -> list[RawCapture]:
-        if trip_type != "RT":
-            raise UnsupportedRequest("현재 JinAirAdapter는 한국발 일본 왕복(RT)만 지원한다")
-        if pos != "KOR":
-            raise UnsupportedRequest("현재 JinAirAdapter의 POS는 KOR만 지원한다")
-        if Route(self.carrier, o, d) not in set(self.routes()):
-            raise UnsupportedRequest(f"진에어 UI에서 확인되지 않은 한국발 일본 노선: {o}->{d}")
+        require_supported(self, o, d, trip_type, pos, label=self.label)
 
         page = self._ensure_page()
         # 진에어 UI도 목적지를 선택하는 순간 아래 두 URL을 모두 선조회한다.
@@ -392,19 +319,9 @@ class JinAirAdapter:
     def _request_capture(self, page: Page, o: str, d: str, endpoint: str) -> RawCapture:
         url = f"{FARE_ROOT}/{o}{d}/RT/KOR/KRW/totalamounts.json"
         today = datetime.now(ZoneInfo("Asia/Seoul")).date()
-        common = dict(
-            carrier=self.carrier,
-            endpoint=endpoint,
-            captured_at=_utc_now(),
-            request_url=url,
-            req_origin=o,
-            req_destination=d,
-            req_trip_type="RT",
-            req_pos="KOR",
-            req_currency="KRW",
-            req_date_from=today.isoformat(),
-            req_date_to=(today + timedelta(days=CALENDAR_DAYS - 1)).isoformat(),
-            parser_version=self.parser_version,
+        common = capture_fields(
+            self, endpoint=endpoint, request_url=url, o=o, d=d,
+            date_from=today, date_to=today + timedelta(days=CALENDAR_DAYS - 1),
         )
         try:
             response = request_in_page(page, url, timeout_ms=self.timeout_ms)
@@ -418,18 +335,7 @@ class JinAirAdapter:
             return RawCapture(**common, transport_error=f"{type(exc).__name__}: {exc}")
 
     def parse(self, cap: RawCapture) -> list[PriceObs]:
-        if cap.body is None:
-            raise ParseError("본문 없는 capture는 파싱할 수 없다")
-        if cap.http_status in (403, 429) or looks_like_challenge(
-            cap.body.decode("utf-8", "ignore")
-        ):
-            raise BotChallengeError(
-                f"{cap.request_url}: HTTP {cap.http_status} 차단/확인 화면; 중단"
-            )
-        if cap.http_status != 200:
-            raise ParseError(f"{cap.request_url}: HTTP {cap.http_status}")
-        if cap.endpoint not in {"calendar_rt_out", "calendar_rt_in"}:
-            raise ParseError(f"알 수 없는 진에어 endpoint={cap.endpoint!r}")
+        assert_parsable(cap, {"calendar_rt_out", "calendar_rt_in"}, label=self.label)
 
         try:
             payload = json.loads(cap.body)

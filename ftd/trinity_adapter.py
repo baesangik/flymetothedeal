@@ -11,6 +11,11 @@
   일반/비즈니스 운항 여부, 운임, 세금 포함 총액, 운임종류 순서다.
 * 화면은 8번째(0-based) 세금 포함 총액을 표시한다. 일반석이 매진이어도 운항 중인
   비즈니스석이 남아 있으면 같은 필드의 총액을 표시한다.
+* **팔 수 있는 운임이 없는 날은 운임/총액이 0이고 운임종류가 빈 문자열이다.**
+  실측 800행에서 총액이 있는 행은 전부 운임종류가 있었고, 총액 0인 행은 전부
+  운임종류가 없었다. 매진 플래그와는 별개다 — ``soldOut=N``인데 총액 0인 행이
+  있다(당일 출발분). 그래서 미판매 판정은 운임종류로 한다. 0원을 그대로 값으로
+  쓰면 자연키가 같은 다른 날 가격과 섞이므로 ``amount``는 NULL이다.
 * 응답의 ``OW``는 O->D ``RT_OUT``, ``RT``는 D->O ``RT_IN``이다. 상대편 날짜를
   포함하지 않으므로 pair_date/itinerary_key는 비워 둔다.
 * 일반 request context에서 같은 POST를 재현하면 Akamai가 403을 반환했다. 따라서
@@ -42,13 +47,14 @@ from ftd.adapter import (
     PriceObs,
     RawCapture,
     Route,
+    assert_parsable,
+    capture_fields,
+    require_supported,
 )
 from ftd.browser import (
     BotChallengeError,
-    ChromeSession,
+    ChromeAdapter,
     UnsupportedRequest,
-    looks_like_challenge,
-    utc_now as _utc_now,
 )
 
 BOOKING_URL = "https://www.trinityairways.com/app/main#none"
@@ -87,13 +93,16 @@ def _integer_amount(value: str, *, label: str) -> int:
     return int(amount)
 
 
-class TrinityAirwaysAdapter:
+class TrinityAirwaysAdapter(ChromeAdapter):
     """트리니티항공 한국 POS/KRW 한국발 일본 왕복 달력 수집기."""
 
     carrier = "TW"
-    parser_version = "trinity-calendar-1"
+    parser_version = "trinity-calendar-2"
     #: 요청한 노선 방향에 해당하는 endpoint.
     primary_endpoint = "calendar_rt"
+
+    label = "트리니티항공"
+    booking_url = BOOKING_URL
 
     def __init__(
         self,
@@ -102,59 +111,15 @@ class TrinityAirwaysAdapter:
         channel: str = "chrome",
         timeout_ms: int = 30_000,
     ):
-        self.profile_dir = None if profile_dir is None else Path(profile_dir)
-        self.channel = channel
-        self.timeout_ms = timeout_ms
-        self._session: ChromeSession | None = None
-        self._routes: list[Route] | None = None
-        self._airport_rows: dict[str, dict] = {}
+        super().__init__(profile_dir=profile_dir, channel=channel, timeout_ms=timeout_ms)
         self._japan_date_to: date | None = None
-
-    def __enter__(self) -> "TrinityAirwaysAdapter":
-        try:
-            self._ensure_page()
-            return self
-        except Exception:
-            self.close()
-            raise
-
-    def __exit__(self, *exc) -> bool:
-        self.close()
-        return False
-
-    def close(self) -> None:
-        if self._session is not None:
-            self._session.close()
-            self._session = None
 
     # ------------------------------------------------------------------
     # 정상 Chrome / 노선 발견
     # ------------------------------------------------------------------
 
-    def _ensure_page(self) -> Page:
-        if self._session is not None and self._session.is_open():
-            return self._session.page
-
-        if self.profile_dir is None:
-            raise AdapterError(
-                "TrinityAirwaysAdapter(profile_dir=None)은 파서 전용이다. 수집하려면 "
-                "실제 Chrome 프로필 경로가 필요하다."
-            )
-        self._session = ChromeSession(
-            profile_dir=self.profile_dir,
-            start_url=BOOKING_URL,
-            channel=self.channel,
-            timeout_ms=self.timeout_ms,
-        )
-        page = self._session.start()
-        try:
-            page.locator("#btn_search_rt").filter(visible=True).wait_for(
-                state="visible", timeout=self.timeout_ms
-            )
-        except (PlaywrightError, PlaywrightTimeoutError) as exc:
-            self._session.raise_page_failure("트리니티항공", exc)
-        self._session.assert_no_challenge("트리니티항공")
-        return page
+    def _ready_locator(self, page: Page):
+        return page.locator("#btn_search_rt").filter(visible=True)
 
     @staticmethod
     def _airport_config(page: Page) -> dict:
@@ -249,25 +214,12 @@ class TrinityAirwaysAdapter:
         self._routes = [Route(self.carrier, o, d) for o, d in route_pairs]
         return list(self._routes)
 
-    def airport_rows(self) -> list[dict]:
-        self.routes()
-        return [self._airport_rows[key] for key in sorted(self._airport_rows)]
-
     # ------------------------------------------------------------------
     # 가격 fetch / 순수 parse
     # ------------------------------------------------------------------
 
     def fetch(self, o: str, d: str, trip_type: str, pos: str) -> list[RawCapture]:
-        if trip_type != "RT":
-            raise UnsupportedRequest(
-                "현재 TrinityAirwaysAdapter는 한국발 일본 왕복(RT)만 지원한다"
-            )
-        if pos != "KOR":
-            raise UnsupportedRequest("현재 TrinityAirwaysAdapter의 POS는 KOR만 지원한다")
-        if Route(self.carrier, o, d) not in set(self.routes()):
-            raise UnsupportedRequest(
-                f"트리니티 홈페이지에서 확인되지 않은 한국발 일본 왕복 직항: {o}->{d}"
-            )
+        require_supported(self, o, d, trip_type, pos, label=self.label)
 
         page = self._ensure_page()
         assert self._japan_date_to is not None
@@ -280,21 +232,10 @@ class TrinityAirwaysAdapter:
             "arrAirport": d,
             "baseDeptAirportCode": o,
         }
-        common = dict(
-            carrier=self.carrier,
-            endpoint="calendar_rt",
-            captured_at=_utc_now(),
-            request_url=FARE_URL,
-            request_method="POST",
-            request_body=urlencode(request_fields),
-            req_origin=o,
-            req_destination=d,
-            req_trip_type="RT",
-            req_pos="KOR",
-            req_currency="KRW",
-            req_date_from=today.isoformat(),
-            req_date_to=self._japan_date_to.isoformat(),
-            parser_version=self.parser_version,
+        common = capture_fields(
+            self, endpoint="calendar_rt", request_url=FARE_URL,
+            request_method="POST", request_body=urlencode(request_fields),
+            o=o, d=d, date_from=today, date_to=self._japan_date_to,
         )
         try:
             with page.expect_response(
@@ -337,17 +278,7 @@ class TrinityAirwaysAdapter:
         ]
 
     def parse(self, cap: RawCapture) -> list[PriceObs]:
-        if cap.body is None:
-            raise ParseError("본문 없는 capture는 파싱할 수 없다")
-        text = cap.body.decode("utf-8", "ignore")
-        if cap.http_status in (403, 429) or looks_like_challenge(text):
-            raise BotChallengeError(
-                f"{cap.request_url}: HTTP {cap.http_status} 차단/확인 화면; 중단"
-            )
-        if cap.http_status != 200:
-            raise ParseError(f"{cap.request_url}: HTTP {cap.http_status}")
-        if cap.endpoint != "calendar_rt":
-            raise ParseError(f"알 수 없는 트리니티 endpoint={cap.endpoint!r}")
+        assert_parsable(cap, {"calendar_rt"}, label=self.label)
         if cap.req_trip_type != "RT" or cap.req_pos != "KOR" or cap.req_currency != "KRW":
             raise ParseError("트리니티 파서가 지원하지 않는 요청 축이다")
 
@@ -438,18 +369,27 @@ class TrinityAirwaysAdapter:
                 has_sellable_cabin = sold_out == "N" or (
                     business_operating == "Y" and business_sold_out == "N"
                 )
+                # "팔 수 있는 운임이 있다"의 근거는 매진 플래그가 아니라 운임종류다.
+                # 실측 800행(2026-09-10 CJJ-FUK / CJJ-KIX): 총액이 있는 762행은 모두
+                # 운임종류가 있었고, 총액 0인 38행은 예외 없이 운임종류가 빈 문자열
+                # 이었다. 그 38행에는 soldOut=N이면서 총액 0인 행도 2건 있었다
+                # (당일 출발분). 매진 플래그만 보면 그 행이 "판매 가능한 0원"이 되어
+                # 파서가 죽는다 — 실제로 그날 트리니티 수집 전체가 그렇게 끊겼다.
+                fare_type = fields[9] or None
+                if (fare_type is None) != (total_amount == 0):
+                    raise ParseError(
+                        f"트리니티 {payload_key}[{raw_key}] 운임종류={fare_type!r}인데 "
+                        f"총액={total_amount} (실측 계약: 총액 0 <-> 운임종류 없음)"
+                    )
                 amount = (
                     total_amount
-                    if is_operating
+                    if fare_type is not None
+                    and is_operating
                     and sale_yn == "Y"
                     and show_fare == "Y"
                     and has_sellable_cabin
                     else None
                 )
-                if amount == 0:
-                    raise ParseError(
-                        f"트리니티 {payload_key}[{raw_key}] 판매 가능 총액=0"
-                    )
 
                 rows.append(
                     PriceObs(
@@ -464,7 +404,7 @@ class TrinityAirwaysAdapter:
                         amount=amount,
                         extras={
                             "fareAmount": fare_amount,
-                            "fareType": fields[9] or None,
+                            "fareType": fare_type,
                             "soldOut": sold_out == "Y",
                             "businessSoldOut": business_sold_out == "Y",
                             "flightOperating": is_operating,

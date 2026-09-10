@@ -44,8 +44,8 @@
 |---|---|
 | `schema.sql` | DDL. 3층(raw_capture / price_obs / 마스터). append-only를 트리거로 강제 |
 | `ftd/db.py` | SQLite 접근. 스키마 적용, flock 단일 writer, 원본 gzip 저장/복원 |
-| `ftd/adapter.py` | 항공사 어댑터 경계. `Route` / `RawCapture` / `PriceObs` / `CarrierAdapter` |
-| `ftd/browser.py` | 어댑터 공용 실제(화면 표시) Chrome 세션. headless 없음, 요청은 페이지 안에서 |
+| `ftd/adapter.py` | 항공사 어댑터 경계. `Route` / `RawCapture` / `PriceObs` / `CarrierAdapter`, 공용 경계 검사(`require_supported` / `assert_parsable` / `capture_fields`) |
+| `ftd/browser.py` | 어댑터 공용 실제(화면 표시) Chrome 세션과 공통 부분(`ChromeAdapter`), 오버레이 닫기. headless 없음, 요청은 페이지 안에서 |
 | `ftd/jinair_adapter.py` | 진에어 한국발 일본 왕복 노선/달력 |
 | `ftd/runner.py` | 수집 러너. fetch → raw 커밋 → parse → rows 커밋, 노선 탐색 폴백, 재파싱, 카나리아 |
 | `tests/` | 단위·계약 테스트 |

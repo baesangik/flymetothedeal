@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Protocol, runtime_checkable
 
 #: price_obs.trip_type 허용값. RT_OUT/RT_IN은 왕복 요청의 방향별
@@ -23,6 +24,30 @@ TRIP_TYPES = ("OW", "RT_OUT", "RT_IN")
 PRICE_KINDS = ("calendar", "availability")
 #: 요청 단위의 여정 종류. price_obs의 trip_type과 다르다(요청은 RT 한 번, 행은 RT_OUT/RT_IN).
 REQ_TRIP_TYPES = ("OW", "RT")
+
+
+#: 봇 차단/확인 화면에서 공통으로 보이는 문구.
+CHALLENGE_MARKERS = (
+    "access denied",
+    "captcha",
+    "verify you are human",
+    "checking your browser",
+    "cloudflare",
+    "challenge-platform",
+    "잠시만 기다리십시오",
+    "보안 확인",
+    "사람인지 확인",
+)
+
+
+def utc_now() -> str:
+    """UTC ISO8601. capture의 시각 축은 전부 이 형식이다."""
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def looks_like_challenge(text: str) -> bool:
+    folded = text.casefold()
+    return any(marker in folded for marker in CHALLENGE_MARKERS)
 
 
 class AdapterError(RuntimeError):
@@ -47,6 +72,14 @@ class NoServiceError(AdapterError):
     :class:`ParseError`를 던진다.
     """
 
+
+
+class UnsupportedRequest(AdapterError):
+    """아직 구현 범위가 아닌 POS/여정 종류다."""
+
+
+class BotChallengeError(ParseError):
+    """CAPTCHA/봇 차단을 만났다. 우회하거나 재시도하지 않고 중단한다."""
 
 
 class ZeroAmountError(ParseError):
@@ -221,3 +254,81 @@ class CarrierAdapter(Protocol):
     #     구현한다. 성공했을 때는 파싱된 행의 실제 방향으로 양방향 snapshot이
     #     남는데, 미운항일 때만 요청 방향 하나만 남으면 같은 노선의 관측 축이
     #     날마다 달라진다.
+
+
+# ---------------------------------------------------------------------------
+# 어댑터 공용 경계 검사
+#
+# 세 어댑터의 fetch/parse 앞머리가 라벨만 빼고 같았다. 특히 parse 앞머리는
+# fail-closed 규칙(차단 화면, 비200, 모르는 endpoint) 그 자체라서 세 벌로 두면
+# 한 곳만 고쳐졌을 때 조용히 갈라진다.
+# ---------------------------------------------------------------------------
+
+
+def require_supported(adapter, o: str, d: str, trip_type: str, pos: str, *,
+                      label: str, trip_types: tuple = ("RT",),
+                      pos_values: tuple = ("KOR",)) -> None:
+    """수집 범위 밖의 요청을 네트워크 전에 막는다.
+
+    노선 확인은 ``adapter.routes()``로 한다 — 추측한 노선표가 아니라 항공사가
+    실제로 활성으로 준 것만 요청한다.
+    """
+    if trip_type not in trip_types:
+        raise UnsupportedRequest(
+            f"현재 {label} 어댑터는 한국발 일본 {'/'.join(trip_types)}만 지원한다"
+        )
+    if pos not in pos_values:
+        raise UnsupportedRequest(
+            f"현재 {label} 어댑터의 POS는 {'/'.join(pos_values)}만 지원한다"
+        )
+    if Route(adapter.carrier, o, d) not in set(adapter.routes()):
+        raise UnsupportedRequest(
+            f"{label}에서 확인되지 않은 한국발 일본 노선: {o}->{d}"
+        )
+
+
+def assert_parsable(cap: RawCapture, endpoints: set[str], *, label: str) -> str:
+    """parse가 본문을 읽기 전에 통과해야 하는 공통 검사. 디코드한 본문을 돌려준다.
+
+    * 본문 없음 / 비200 / 모르는 endpoint -> :class:`ParseError`
+    * 403·429이거나 확인 화면 문구        -> :class:`BotChallengeError` (재시도 없음)
+    """
+    if cap.body is None:
+        raise ParseError("본문 없는 capture는 파싱할 수 없다")
+    text = cap.body.decode("utf-8", "ignore")
+    if cap.http_status in (403, 429) or looks_like_challenge(text):
+        raise BotChallengeError(
+            f"{cap.request_url}: HTTP {cap.http_status} 차단/확인 화면; 중단"
+        )
+    if cap.http_status != 200:
+        raise ParseError(f"{cap.request_url}: HTTP {cap.http_status}")
+    if cap.endpoint not in endpoints:
+        raise ParseError(f"알 수 없는 {label} endpoint={cap.endpoint!r}")
+    return text
+
+
+def capture_fields(adapter, *, endpoint: str, request_url: str, o: str, d: str,
+                   date_from, date_to, trip_type: str = "RT", pos: str = "KOR",
+                   currency: str = "KRW", request_method: str = "GET",
+                   request_body: str | None = None) -> dict:
+    """:class:`RawCapture`의 공통 필드. 요청 축이 어댑터마다 흩어지지 않게 한곳에서 만든다.
+
+    ``req_*``는 price_obs 자연키의 근거이기도 하다. 세 어댑터가 각자 조립하면
+    한 곳에서 축이 빠져도 눈에 띄지 않는다.
+    """
+    return dict(
+        carrier=adapter.carrier,
+        endpoint=endpoint,
+        captured_at=utc_now(),
+        request_url=request_url,
+        request_method=request_method,
+        request_body=request_body,
+        req_origin=o,
+        req_destination=d,
+        req_trip_type=trip_type,
+        req_pos=pos,
+        req_currency=currency,
+        req_date_from=date_from.isoformat() if hasattr(date_from, "isoformat") else date_from,
+        req_date_to=date_to.isoformat() if hasattr(date_to, "isoformat") else date_to,
+        parser_version=adapter.parser_version,
+    )

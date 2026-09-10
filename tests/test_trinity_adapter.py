@@ -21,6 +21,9 @@ from ftd.trinity_adapter import TrinityAirwaysAdapter, UnsupportedRequest
 
 RAW = Path(__file__).parent / "fixtures" / "raw"
 CALENDAR = RAW / "trinity_icnkix_rt_20260910.json"
+#: 2026-09-10 수집을 중단시킨 실제 응답. 당일(20260910) 양방향이 soldOut=N인데
+#: 운임/총액 0, 운임종류 빈 문자열로 왔다.
+CALENDAR_CJJ = RAW / "trinity_cjjkix_rt_20260910.json"
 
 
 def _capture() -> RawCapture:
@@ -48,6 +51,51 @@ def _capture() -> RawCapture:
         content_type="application/json",
         body=CALENDAR.read_bytes(),
     )
+
+
+def _capture_cjj() -> RawCapture:
+    return replace(
+        _capture(),
+        request_body=(
+            "tripType=RT&bookingType=HI&currency=KRW&depAirport=CJJ&"
+            "arrAirport=KIX&baseDeptAirportCode=CJJ"
+        ),
+        req_origin="CJJ",
+        req_destination="KIX",
+        body=CALENDAR_CJJ.read_bytes(),
+    )
+
+
+def test_no_sellable_fare_is_null_not_a_parse_error():
+    """총액 0 + 운임종류 없음은 "그날 팔 운임이 없다"는 사이트의 표시다.
+
+    2026-09-10 수집은 여기서 ``판매 가능 총액=0``으로 중단됐다. 매진 플래그만
+    보면 CJJ->KIX 당일분이 "판매 가능한 0원"이 되기 때문이다. 실측 계약은
+    총액 0 <-> 운임종류 없음이다.
+    """
+    rows = TrinityAirwaysAdapter(profile_dir=None).parse(_capture_cjj())
+
+    today = [row for row in rows if row.travel_date == "2026-09-10"]
+    assert len(today) == 2                       # 양방향
+    assert all(row.amount is None for row in today)
+    assert all(row.extras["fareType"] is None for row in today)
+    assert all(row.extras["soldOut"] is False for row in today)
+    # 0원이 값으로 새어 들어가지 않는다. 나머지 날짜는 그대로 가격이 붙는다.
+    assert all(row.amount != 0 for row in rows)
+    assert sum(1 for row in rows if row.amount is not None) > 300
+
+
+def test_zero_total_with_a_fare_type_still_fails_closed():
+    """운임종류가 있는데 총액이 0이면 실측 계약이 깨진 것이다."""
+    payload = json.loads(CALENDAR_CJJ.read_bytes())
+    key = "20260910"
+    fields = payload["OW"][key].split("|")
+    fields[9] = "SmartFare"
+    payload["OW"][key] = "|".join(fields)
+    cap = replace(_capture_cjj(), body=json.dumps(payload).encode())
+
+    with pytest.raises(ParseError, match="운임종류"):
+        TrinityAirwaysAdapter(profile_dir=None).parse(cap)
 
 
 def test_satisfies_carrier_adapter_protocol_without_starting_browser(tmp_path):

@@ -19,11 +19,12 @@
 
 from __future__ import annotations
 
+import logging
 import shutil
 import socket
 import subprocess
 import time
-from datetime import UTC, datetime
+from dataclasses import dataclass
 from pathlib import Path
 
 from playwright.sync_api import (
@@ -36,37 +37,34 @@ from playwright.sync_api import (
     sync_playwright,
 )
 
-from ftd.adapter import AdapterError, ParseError
-
-#: 봇 차단/확인 화면에서 공통으로 보이는 문구.
-CHALLENGE_MARKERS = (
-    "access denied",
-    "captcha",
-    "verify you are human",
-    "checking your browser",
-    "cloudflare",
-    "challenge-platform",
-    "잠시만 기다리십시오",
-    "보안 확인",
-    "사람인지 확인",
+from ftd.adapter import (
+    AdapterError,
+    BotChallengeError,
+    CHALLENGE_MARKERS,
+    UnsupportedRequest,
+    looks_like_challenge,
+    utc_now,
 )
 
+log = logging.getLogger("ftd.browser")
 
-class BotChallengeError(ParseError):
-    """CAPTCHA/봇 차단을 만났다. 우회하거나 재시도하지 않고 중단한다."""
-
-
-class UnsupportedRequest(AdapterError):
-    """아직 구현 범위가 아닌 POS/여정 종류다."""
-
-
-def utc_now() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def looks_like_challenge(text: str) -> bool:
-    folded = text.casefold()
-    return any(marker in folded for marker in CHALLENGE_MARKERS)
+# 봇 차단 판정과 이 두 예외는 어댑터 경계(:mod:`ftd.adapter`)에 있다. parse가
+# 순수함수라서 브라우저 없이도 같은 판정을 해야 하기 때문이다. 어댑터들이
+# 이 모듈에서 가져다 쓰고 있으므로 이름은 여기에 그대로 남겨 둔다.
+__all__ = [
+    "AdapterError",
+    "BotChallengeError",
+    "CHALLENGE_MARKERS",
+    "ChromeAdapter",
+    "ChromeSession",
+    "Overlay",
+    "UnsupportedRequest",
+    "describe_click_blocker",
+    "dismiss_overlays",
+    "looks_like_challenge",
+    "request_in_page",
+    "utc_now",
+]
 
 
 class ChromeSession:
@@ -252,3 +250,185 @@ def request_in_page(page: Page, url: str, *, timeout_ms: int = 30_000) -> Respon
             "u => { fetch(u, {credentials: 'include'}).catch(() => {}); }", url
         )
     return info.value
+
+
+# ---------------------------------------------------------------------------
+# 오버레이(공지 티커/프로모션 팝업/이벤트 창)
+#
+# 세 사이트 모두 body 직속 ``position: fixed`` 요소를 띄운다. 그 요소가 누르려는
+# 버튼과 겹치면 Playwright는 클릭을 재시도하다 타임아웃으로 죽는다. 실측:
+#
+#   진에어  #topNotice          z-index 105, 화면 맨 위 40px, onclick=hideTopNotice()
+#   진에어  공항 선택 레이어     z-index 100, 화면 전체
+#   제주항공 #btn-close-nday     지연되어 뜨는 프로모션 팝업의 닫기 버튼
+#
+# 닫는 방법은 사이트 자신이 HTML에 적어 둔다(닫기 버튼과 그 onclick). 그래서
+# 요소를 지우거나 스타일을 덮어쓰지 않고, 사이트의 닫기 컨트롤을 그대로 누른다.
+# 그렇게 해야 사이트가 "닫았다"를 쿠키/로컬 저장소에 남기고 다음 실행에서 덜 뜬다.
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Overlay:
+    """클릭을 가로챌 수 있는 오버레이 1개와 그 닫는 법.
+
+    ``close_selector``는 사이트 자신의 닫기 컨트롤이다. 그것이 화면에 보이면
+    오버레이가 떠 있는 것으로 본다 — 컨테이너 선택자를 따로 알 필요가 없다.
+    ``appear_timeout_ms``는 지연되어 뜨는 팝업을 이만큼 기다려 본다는 뜻이고,
+    0이면 지금 보이는 것만 확인한다.
+    """
+
+    close_selector: str
+    label: str
+    appear_timeout_ms: int = 0
+
+
+def dismiss_overlays(page: Page, overlays, *, carrier_label: str,
+                     timeout_ms: int = 5_000) -> list[str]:
+    """떠 있는 오버레이를 사이트 자체 닫기 컨트롤로 닫는다. 닫은 것의 이름을 돌려준다.
+
+    닫기에 실패해도 예외를 올리지 않는다. 오버레이는 화면 일부만 가리므로 클릭이
+    그대로 되는 경우가 많고, 여기서 죽이면 오히려 그날 수집이 통째로 사라진다.
+    대신 경고를 남겨 구조 변화를 눈에 보이게 한다.
+    """
+    closed: list[str] = []
+    for overlay in overlays:
+        control = page.locator(overlay.close_selector)
+        try:
+            if overlay.appear_timeout_ms:
+                try:
+                    control.first.wait_for(
+                        state="visible", timeout=overlay.appear_timeout_ms
+                    )
+                except PlaywrightTimeoutError:
+                    continue
+            elif not control.count() or not control.first.is_visible():
+                continue
+            control.first.click(timeout=timeout_ms)
+            control.first.wait_for(state="hidden", timeout=timeout_ms)
+        except (PlaywrightError, PlaywrightTimeoutError) as exc:
+            log.warning("%s %s를 닫지 못했다(%s): %s",
+                        carrier_label, overlay.label, overlay.close_selector, exc)
+            continue
+        closed.append(overlay.label)
+        log.info("%s %s를 닫았다", carrier_label, overlay.label)
+    return closed
+
+
+def describe_click_blocker(page: Page, locator) -> str | None:
+    """``locator`` 중심점을 실제로 덮고 있는 요소를 알려준다. 없으면 None.
+
+    클릭이 타임아웃 났을 때 "무엇이 가로챘는가"를 추측하지 않기 위한 진단이다.
+    Playwright의 call log도 같은 사실을 알려주지만, 그건 이미 30초를 버린 뒤다.
+    """
+    try:
+        return locator.evaluate(
+            r"""el => {
+                 const r = el.getBoundingClientRect();
+                 const top = document.elementFromPoint(r.x + r.width / 2,
+                                                      r.y + r.height / 2);
+                 if (!top || top === el || el.contains(top) || top.contains(el)) return null;
+                 const cs = getComputedStyle(top);
+                 const id = top.id ? '#' + top.id : '';
+                 const cls = (top.className || '').toString().trim().split(/\s+/)[0];
+                 return `${top.tagName.toLowerCase()}${id}${cls ? '.' + cls : ''} `
+                      + `(position: ${cs.position}, z-index: ${cs.zIndex})`;
+               }"""
+        )
+    except (PlaywrightError, PlaywrightTimeoutError):
+        return None
+
+
+# ---------------------------------------------------------------------------
+# 어댑터 공통 부분
+# ---------------------------------------------------------------------------
+
+
+class ChromeAdapter:
+    """실제 Chrome으로 화면을 조작하는 어댑터들의 공통 부분.
+
+    세 어댑터가 각자 갖고 있던 것 중 사이트 특수성이 없는 것만 여기 모은다:
+    세션 수명주기, 파서 전용 인스턴스 가드, 준비 대기와 봇 차단 확인, 오버레이
+    닫기, 노선/공항 캐시. 어떤 화면을 어떻게 누르고 응답을 어떻게 읽는지는
+    그대로 어댑터에 남는다.
+
+    하위 클래스가 정하는 것::
+
+        label            사람이 읽는 항공사 이름(로그/예외 메시지)
+        booking_url      Chrome이 시작 인자로 여는 URL
+        default_profile  지속 프로필 경로
+        overlays         닫아야 할 오버레이들
+        _ready_locator   페이지가 준비됐다고 볼 수 있는 요소
+    """
+
+    label: str = ""
+    booking_url: str = ""
+    default_profile: Path | None = None
+    overlays: tuple = ()
+
+    def __init__(self, *, profile_dir: Path | str | None, channel: str = "chrome",
+                 timeout_ms: int = 30_000):
+        self.profile_dir = None if profile_dir is None else Path(profile_dir)
+        self.channel = channel
+        self.timeout_ms = timeout_ms
+        self._session: ChromeSession | None = None
+        self._routes: list | None = None
+        self._airport_rows: dict[str, dict] = {}
+
+    def __enter__(self):
+        try:
+            self._ensure_page()
+            return self
+        except Exception:
+            self.close()
+            raise
+
+    def __exit__(self, *exc) -> bool:
+        self.close()
+        return False
+
+    def close(self) -> None:
+        """Chrome 세션을 닫는다. 여러 노선은 닫기 전 한 세션에서 수집한다."""
+        if self._session is not None:
+            self._session.close()
+            self._session = None
+
+    def _ready_locator(self, page: Page):
+        """페이지가 쓸 준비가 됐음을 보이는 요소. 하위 클래스가 구현한다."""
+        raise NotImplementedError
+
+    def _ensure_page(self) -> Page:
+        if self._session is not None and self._session.is_open():
+            return self._session.page
+
+        if self.profile_dir is None:
+            raise AdapterError(
+                f"{type(self).__name__}(profile_dir=None)은 파서 전용이다. 수집하려면 "
+                "실제 Chrome 프로필 경로가 필요하다."
+            )
+        self._session = ChromeSession(
+            profile_dir=self.profile_dir,
+            start_url=self.booking_url,
+            channel=self.channel,
+            timeout_ms=self.timeout_ms,
+        )
+        page = self._session.start()
+        try:
+            # Chrome이 프로세스 시작 인자로 booking_url을 이미 탐색했다. 연결한 뒤
+            # 같은 URL을 Playwright로 다시 goto하면 Cloudflare가 그 두 번째 탐색을
+            # 자동화 요청으로 판정하므로 최초 탐색을 그대로 쓴다.
+            self._ready_locator(page).wait_for(state="visible", timeout=self.timeout_ms)
+        except (PlaywrightError, PlaywrightTimeoutError) as exc:
+            self._session.raise_page_failure(self.label, exc)
+        self._session.assert_no_challenge(self.label)
+        self._dismiss_overlays(page)
+        return page
+
+    def _dismiss_overlays(self, page: Page) -> list[str]:
+        return dismiss_overlays(page, self.overlays, carrier_label=self.label,
+                                timeout_ms=min(self.timeout_ms, 5_000))
+
+    def airport_rows(self) -> list[dict]:
+        """수집 노선에 필요한 공항만, 항공사 응답에 있던 값 그대로 돌려준다."""
+        self.routes()
+        return [self._airport_rows[key] for key in sorted(self._airport_rows)]
