@@ -28,8 +28,6 @@ from ftd.adapter import (
     RawCapture,
     Route,
 )
-from ftd.browser import BotChallengeError
-
 log = logging.getLogger("ftd.runner")
 
 #: 노선 사이 기본 간격(초). 항공사 쪽을 몰아치지 않는다.
@@ -41,10 +39,6 @@ REQUEST_SPACING_S = 5.0
 MAX_NO_SERVICE_RATIO = 0.2
 #: 비율을 보기 전에 최소 이만큼은 관측한다(노선 2개짜리 실행에서 오발동 방지).
 NO_SERVICE_MIN_SAMPLE = 5
-
-#: 노선 탐색이 실패했을 때 폴백으로 인정할 최근 수집 기록의 최대 나이(일).
-ROUTE_FALLBACK_MAX_AGE_DAYS = 7
-
 
 class NoServiceCanary(RuntimeError):
     """미운항 판정이 너무 많다. 수집을 중단한다."""
@@ -185,34 +179,12 @@ def discover_routes(conn: sqlite3.Connection,
                     adapter: CarrierAdapter) -> tuple[list[Route], str]:
     """수집할 노선 목록과 그 출처를 정한다.
 
-    노선표는 항공사 UI에서 읽는 게 원칙이다. 하지만 그 단계는 DOM에 가장 많이
-    기대는 부분이고, 여기서 죽으면 원본을 **한 건도** 못 남긴 채 그날 수집 전체가
-    사라진다. 실제로 진에어에서 공지 배너가 버튼을 가려 클릭이 타임아웃 나면서
-    그렇게 됐다.
-
-    그래서 탐색이 실패하면 최근에 실제로 수집한 노선으로 이어서 간다. 추측한
-    노선표가 아니라 ``raw_capture``에 원본이 남아 있는 것만 쓰고, 출처를
-    summary에 남긴다. 봇 차단은 폴백하지 않는다 — 그 상태에서는 가격 요청도
-    어차피 막힌다.
+    어댑터의 ``routes``는 중앙 노선 문서만 읽는다. 문서 오류 때 최근 수집 이력이나
+    항공사 표시 노선으로 폴백하면 사람이 제외한 노선이 되살아날 수 있으므로 그대로
+    실패시킨다. ``conn``은 기존 호출 계약을 유지하기 위해 받는다.
     """
-    try:
-        return list(adapter.routes()), "adapter"
-    except BotChallengeError:
-        raise
-    except Exception as exc:
-        cached = db.recent_routes(
-            conn, adapter.carrier,
-            getattr(adapter, "primary_endpoint", None),
-            ROUTE_FALLBACK_MAX_AGE_DAYS,
-        )
-        if not cached:
-            raise
-        log.error(
-            "%s 노선 탐색 실패(%s: %s). 최근 %d일 수집 기록의 노선 %d개로 이어간다.",
-            adapter.carrier, type(exc).__name__, exc,
-            ROUTE_FALLBACK_MAX_AGE_DAYS, len(cached),
-        )
-        return [Route(adapter.carrier, o, d) for o, d in cached], "cache"
+    del conn
+    return list(adapter.routes()), "config"
 
 
 def collect(conn: sqlite3.Connection, adapter: CarrierAdapter, routes=None,
@@ -223,11 +195,27 @@ def collect(conn: sqlite3.Connection, adapter: CarrierAdapter, routes=None,
         routes, routes_from = list(routes), "caller"
     else:
         routes, routes_from = discover_routes(conn, adapter)
-    airport_rows = getattr(adapter, "airport_rows", None)
-    if routes_from == "adapter" and callable(airport_rows):
-        # 항공사가 내려준 공항 선택 데이터만 마스터에 반영한다. 탐색이 실패해
-        # 폴백으로 온 경우에는 그 데이터가 없으므로 마스터도 건드리지 않는다.
+
+    # 중앙 문서에는 노선 코드만 둔다. 공항 이름/국가는 계속 항공사 응답으로만
+    # 채운다. 이미 아는 공항이면 매 실행마다 노선 UI/API를 다시 훑지 않는다.
+    required_airports = {
+        code for route in routes for code in (route.origin, route.destination)
+    }
+    missing_airports = required_airports - db.known_airports(conn)
+    if missing_airports:
+        airport_rows = getattr(adapter, "airport_rows", None)
+        if not callable(airport_rows):
+            raise AdapterError(
+                f"{adapter.carrier} 중앙 노선 문서의 미등록 공항을 채울 방법이 없다: "
+                f"{sorted(missing_airports)}"
+            )
         db.upsert_airports(conn, airport_rows())
+        still_missing = required_airports - db.known_airports(conn)
+        if still_missing:
+            raise AdapterError(
+                f"{adapter.carrier} 항공사 공항 응답에 중앙 노선 문서의 공항이 없다: "
+                f"{sorted(still_missing)}"
+            )
     run_id = db.new_id()
     summary = {"run_id": run_id, "routes": len(routes), "routes_from": routes_from,
                "ok": 0, "no_service": 0,

@@ -15,7 +15,6 @@ import pytest
 
 from ftd import db, runner
 from ftd.adapter import AdapterError, NoServiceError, ParseError, RawCapture, Route
-from ftd.browser import BotChallengeError
 from tests.conftest import bodyless_capture
 
 
@@ -172,62 +171,21 @@ def test_single_writer_lock(tmp_path):
                 pass
 
 
-class _RouteDiscoveryFails(_Adapter):
-    """노선 탐색만 실패하는 어댑터. 진에어가 배너에 클릭이 막힌 상황이다."""
-
-    primary_endpoint = "fare_calendar"
-
-    def __init__(self, exc, discovery_error):
-        super().__init__(exc)
-        self.discovery_error = discovery_error
-
-    def routes(self):
-        raise self.discovery_error
-
-    def airport_rows(self):
-        raise AssertionError("탐색이 실패했으면 공항 마스터도 건드리면 안 된다")
-
-
-def test_route_discovery_failure_falls_back_to_recent_captures(conn):
-    # 어제 실제로 수집해 둔 노선이 있으면 그걸로 이어간다.
+def test_routes_come_from_adapter_config_without_history_fallback(conn):
     db.insert_raw_capture(conn, "yesterday", bodyless_capture("ICN", "KIX"))
-    db.insert_raw_capture(conn, "yesterday", bodyless_capture("PUS", "FUK"))
+    adapter = _Adapter(ParseError("x"), routes=(("PUS", "FUK"),))
 
-    adapter = _RouteDiscoveryFails(ParseError("x"), RuntimeError("배너에 가려 클릭 실패"))
     routes, source = runner.discover_routes(conn, adapter)
 
-    assert source == "cache"
-    assert [(r.origin, r.destination) for r in routes] == [("ICN", "KIX"), ("PUS", "FUK")]
+    assert source == "config"
+    assert [(route.origin, route.destination) for route in routes] == [("PUS", "FUK")]
 
 
-def test_route_discovery_failure_without_history_still_fails(conn):
-    adapter = _RouteDiscoveryFails(ParseError("x"), RuntimeError("배너에 가려 클릭 실패"))
-    with pytest.raises(RuntimeError, match="배너에 가려"):
-        runner.discover_routes(conn, adapter)
+def test_route_config_failure_does_not_fall_back_to_recent_captures(conn):
+    class BrokenConfig(_Adapter):
+        def routes(self):
+            raise RuntimeError("노선 문서 오류")
 
-
-def test_bot_challenge_never_falls_back(conn):
     db.insert_raw_capture(conn, "yesterday", bodyless_capture("ICN", "KIX"))
-    adapter = _RouteDiscoveryFails(ParseError("x"), BotChallengeError("차단"))
-    with pytest.raises(BotChallengeError):
-        runner.discover_routes(conn, adapter)
-
-
-def test_reverse_direction_captures_do_not_become_routes(conn):
-    """진에어의 calendar_rt_in은 같은 왕복의 귀국 구간이지 수집 노선이 아니다."""
-    db.insert_raw_capture(
-        conn, "yesterday",
-        replace(bodyless_capture("ICN", "KIX"), endpoint="calendar_rt_out"),
-    )
-    db.insert_raw_capture(
-        conn, "yesterday",
-        replace(bodyless_capture("KIX", "ICN"), endpoint="calendar_rt_in"),
-    )
-    assert db.recent_routes(conn, "LJ", "calendar_rt_out", 7) == [("ICN", "KIX")]
-    assert db.recent_routes(conn, "LJ", None, 7) == [("ICN", "KIX"), ("KIX", "ICN")]
-
-
-def test_recent_routes_ignores_old_captures(conn):
-    old = replace(bodyless_capture("ICN", "KIX"), captured_at="2020-01-01T00:00:00Z")
-    db.insert_raw_capture(conn, "ancient", old)
-    assert db.recent_routes(conn, "LJ", "fare_calendar", 7) == []
+    with pytest.raises(RuntimeError, match="노선 문서 오류"):
+        runner.discover_routes(conn, BrokenConfig(ParseError("x")))

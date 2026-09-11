@@ -11,8 +11,11 @@
 from __future__ import annotations
 
 import json
+import re
+import tomllib
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 #: price_obs.trip_type 허용값. RT_OUT/RT_IN은 왕복 요청의 방향별
@@ -24,6 +27,11 @@ TRIP_TYPES = ("OW", "RT_OUT", "RT_IN")
 PRICE_KINDS = ("calendar", "availability")
 #: 요청 단위의 여정 종류. price_obs의 trip_type과 다르다(요청은 RT 한 번, 행은 RT_OUT/RT_IN).
 REQ_TRIP_TYPES = ("OW", "RT")
+
+#: 사람이 직접 관리하는 수집 대상 노선 문서. 항공사 UI의 표시 노선은 경유편까지
+#: 섞일 수 있으므로 가격 수집 대상을 자동으로 넓히지 않는다.
+DEFAULT_ROUTES_FILE = Path(__file__).resolve().parent.parent / "routes.toml"
+_ROUTE_TEXT = re.compile(r"([A-Z]{3})-([A-Z]{3})\Z")
 
 
 #: 봇 차단/확인 화면에서 공통으로 보이는 문구.
@@ -78,6 +86,10 @@ class UnsupportedRequest(AdapterError):
     """아직 구현 범위가 아닌 POS/여정 종류다."""
 
 
+class RouteConfigError(AdapterError):
+    """중앙 노선 문서가 없거나 형식이 잘못됐다."""
+
+
 class BotChallengeError(ParseError):
     """CAPTCHA/봇 차단을 만났다. 우회하거나 재시도하지 않고 중단한다."""
 
@@ -97,6 +109,69 @@ class Route:
     carrier: str
     origin: str
     destination: str
+
+
+def load_routes(carrier: str, path: Path | str = DEFAULT_ROUTES_FILE) -> list[Route]:
+    """단일 TOML 문서에서 ``carrier``의 수집 대상 노선을 읽는다.
+
+    문서 오류 때 최근 수집 이력이나 항공사 표시 노선으로 폴백하지 않는다. 사람이
+    제외한 노선이 다시 수집되는 것보다 실행을 중단하고 문서를 고치는 편이 안전하다.
+    """
+    route_path = Path(path)
+    try:
+        with route_path.open("rb") as file:
+            document = tomllib.load(file)
+    except FileNotFoundError as exc:
+        raise RouteConfigError(f"노선 문서가 없다: {route_path}") from exc
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise RouteConfigError(f"노선 문서를 읽을 수 없다: {route_path}: {exc}") from exc
+
+    if document.get("version") != 1:
+        raise RouteConfigError(f"{route_path}: version은 1이어야 한다")
+    carriers = document.get("carriers")
+    if not isinstance(carriers, dict):
+        raise RouteConfigError(f"{route_path}: [carriers]가 없다")
+
+    # 요청한 항공사만 검사하면 다른 항공사 표의 오타가 실행 순서에 따라 뒤늦게
+    # 발견된다. 한 번 열었을 때 문서 전체를 검증해 fail-closed한다.
+    parsed: dict[str, list[Route]] = {}
+    for configured_carrier, table in carriers.items():
+        if not isinstance(configured_carrier, str) or not configured_carrier:
+            raise RouteConfigError(f"{route_path}: 항공사 코드가 비었다")
+        if not isinstance(table, dict) or set(table) != {"routes"}:
+            raise RouteConfigError(
+                f"{route_path}: carriers.{configured_carrier}에는 routes만 있어야 한다"
+            )
+        values = table["routes"]
+        if not isinstance(values, list) or not values:
+            raise RouteConfigError(
+                f"{route_path}: carriers.{configured_carrier}.routes가 비었거나 배열이 아니다"
+            )
+
+        routes: list[Route] = []
+        seen: set[tuple[str, str]] = set()
+        for index, value in enumerate(values):
+            match = _ROUTE_TEXT.fullmatch(value) if isinstance(value, str) else None
+            if match is None:
+                raise RouteConfigError(
+                    f"{route_path}: carriers.{configured_carrier}.routes[{index}]={value!r}; "
+                    "노선은 IATA-IATA 형식이어야 한다"
+                )
+            origin, destination = match.groups()
+            if origin == destination:
+                raise RouteConfigError(
+                    f"{route_path}: {configured_carrier} {value}: 출발지와 도착지가 같다"
+                )
+            pair = (origin, destination)
+            if pair in seen:
+                raise RouteConfigError(f"{route_path}: {configured_carrier} {value}가 중복됐다")
+            seen.add(pair)
+            routes.append(Route(configured_carrier, origin, destination))
+        parsed[configured_carrier] = routes
+
+    if carrier not in parsed:
+        raise RouteConfigError(f"{route_path}: carriers.{carrier} 노선표가 없다")
+    return parsed[carrier]
 
 
 @dataclass(frozen=True)
@@ -211,20 +286,15 @@ class PriceObs:
 class CarrierAdapter(Protocol):
     """항공사 1개를 수집하는 방법.
 
-    ``routes``는 항공사의 현재 노선을 확인하기 위해 네트워크를 쓸 수
-    있고 ``fetch``는 가격 응답을 받는다. ``parse``만은 반드시 순수함수다.
+    ``routes``는 중앙 노선 문서만 읽고, ``fetch``는 가격 응답을 받는다.
+    ``parse``는 반드시 순수함수다.
     """
 
     carrier: str
     #: parse 로직의 버전. 바꿀 때마다 올린다. 재파싱 결과를 구분하는 축이다.
     parser_version: str
-    #: 요청한 노선 방향에 해당하는 raw_capture.endpoint. 한 노선에서 역방향
-    #: capture도 만드는 어댑터가 있으므로, 최근 수집 기록에서 노선을 되살릴 때
-    #: 이 값으로 거른다(:func:`ftd.runner.discover_routes`).
-    primary_endpoint: str
-
     def routes(self) -> list[Route]:
-        """수집 대상 노선. 추측한 노선표가 아니라 확인된 것만."""
+        """중앙 문서에서 읽은 수집 대상 노선."""
         ...
 
     def fetch(self, o: str, d: str, trip_type: str, pos: str) -> list[RawCapture]:
@@ -270,8 +340,8 @@ def require_supported(adapter, o: str, d: str, trip_type: str, pos: str, *,
                       pos_values: tuple = ("KOR",)) -> None:
     """수집 범위 밖의 요청을 네트워크 전에 막는다.
 
-    노선 확인은 ``adapter.routes()``로 한다 — 추측한 노선표가 아니라 항공사가
-    실제로 활성으로 준 것만 요청한다.
+    노선 확인은 ``adapter.routes()``로 한다. 중앙 문서에서 사람이 선택한 노선만
+    요청하며, 항공사 UI에 표시됐다는 이유로 자동 추가하지 않는다.
     """
     if trip_type not in trip_types:
         raise UnsupportedRequest(
@@ -283,7 +353,7 @@ def require_supported(adapter, o: str, d: str, trip_type: str, pos: str, *,
         )
     if Route(adapter.carrier, o, d) not in set(adapter.routes()):
         raise UnsupportedRequest(
-            f"{label}에서 확인되지 않은 한국발 일본 노선: {o}->{d}"
+            f"{label} 중앙 노선 문서에 없는 한국발 일본 노선: {o}->{d}"
         )
 
 

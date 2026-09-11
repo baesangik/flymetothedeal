@@ -1,7 +1,7 @@
 """이스타항공 한국발 일본 왕복 달력 어댑터.
 
-화면 표시 일반 Chrome으로 새 예약 화면을 연다(:mod:`ftd.browser`). 노선은
-페이지가 사용하는 ``route/v1`` API의 실제 출발/도착 목록에서 찾고, 가격은 같은
+화면 표시 일반 Chrome으로 새 예약 화면을 연다(:mod:`ftd.browser`). 수집 노선은
+중앙 문서에서 읽고, 가격은 같은
 페이지 안에서 ``POST /availability/v1/lowFareCalendar``를 호출해 받은 원본을
 저장한다.
 
@@ -43,7 +43,6 @@ from ftd.adapter import (
     ParseError,
     PriceObs,
     RawCapture,
-    Route,
     assert_parsable,
     capture_fields,
     looks_like_challenge,
@@ -108,7 +107,6 @@ class EastarJetAdapter(ChromeAdapter):
 
     carrier = "ZE"
     parser_version = "eastarjet-calendar-1"
-    primary_endpoint = "calendar_rt"
 
     label = "이스타항공"
     booking_url = BOOKING_URL
@@ -129,7 +127,7 @@ class EastarJetAdapter(ChromeAdapter):
         return page.get_by_role("tab", name="왕복", exact=True)
 
     # ------------------------------------------------------------------
-    # 예약 API 세션 / 노선 발견
+    # 예약 API 세션 / 공항 메타데이터
     # ------------------------------------------------------------------
 
     @staticmethod
@@ -221,10 +219,15 @@ class EastarJetAdapter(ChromeAdapter):
                 )
         return records
 
-    def routes(self) -> list[Route]:
-        """공식 예약 API에서 실제 왕복 가능한 한국발 일본 노선을 찾는다."""
-        if self._routes is not None:
-            return list(self._routes)
+    def _load_airport_rows(self) -> None:
+        """공식 예약 API 응답에서 공항 메타데이터를 읽는다.
+
+        수집 대상 노선 자체는 중앙 문서에서 읽는다.
+        """
+        configured = self.routes()
+        destinations_by_origin: dict[str, set[str]] = {}
+        for route in configured:
+            destinations_by_origin.setdefault(route.origin, set()).add(route.destination)
 
         page = self._ensure_page()
         self._ensure_api_session(page)
@@ -232,19 +235,17 @@ class EastarJetAdapter(ChromeAdapter):
             self._browser_get(page, DEPARTURE_ROUTE_URL, label="출발 공항"),
             label="출발 공항",
         )
-        korean = [
-            item
+        korean_by_code = {
+            item["stationCode"]: item
             for item in departures
             if item["countryCode"] == "KR"
             and item["stationCode"] not in AGGREGATE_STATIONS
-        ]
-        if not korean:
-            raise AdapterError("이스타항공 출발 공항 응답에 실제 한국 공항이 없다")
+        }
 
-        outward: dict[str, list[dict]] = {}
-        japan_codes: set[str] = set()
-        for origin_item in korean:
-            origin = origin_item["stationCode"]
+        for origin, wanted_destinations in destinations_by_origin.items():
+            origin_item = korean_by_code.get(origin)
+            if origin_item is None:
+                raise AdapterError(f"이스타항공 공항 응답에 중앙 노선의 출발지 {origin}이 없다")
             arrivals = self._route_records(
                 self._browser_get(
                     page, f"{ARRIVAL_ROUTE_ROOT}/{origin}",
@@ -252,52 +253,27 @@ class EastarJetAdapter(ChromeAdapter):
                 ),
                 label=f"{origin} 도착 공항",
             )
-            japan = [
-                item
+            japan_by_code = {
+                item["stationCode"]: item
                 for item in arrivals
                 if item["countryCode"] == "JP"
                 and item["stationCode"] not in AGGREGATE_STATIONS
-            ]
-            outward[origin] = japan
-            japan_codes.update(item["stationCode"] for item in japan)
-            if japan:
-                self._airport_rows[origin] = {
-                    "iata": origin,
-                    "country": origin_item["countryCode"],
-                }
-                for item in japan:
-                    self._airport_rows[item["stationCode"]] = {
-                        "iata": item["stationCode"],
-                        "country": item["countryCode"],
-                    }
-
-        # 왕복 수집기이므로 일본발 귀국편도 도착 목록에 실제로 있어야 한다.
-        reverse_destinations: dict[str, set[str]] = {}
-        for japanese_origin in sorted(japan_codes):
-            arrivals = self._route_records(
-                self._browser_get(
-                    page, f"{ARRIVAL_ROUTE_ROOT}/{japanese_origin}",
-                    label=f"{japanese_origin} 도착 공항",
-                ),
-                label=f"{japanese_origin} 도착 공항",
-            )
-            reverse_destinations[japanese_origin] = {
-                item["stationCode"]
-                for item in arrivals
-                if item["countryCode"] == "KR"
-                and item["stationCode"] not in AGGREGATE_STATIONS
             }
-
-        routes = [
-            Route(self.carrier, origin, item["stationCode"])
-            for origin, japan in outward.items()
-            for item in japan
-            if origin in reverse_destinations.get(item["stationCode"], set())
-        ]
-        if not routes:
-            raise AdapterError("이스타항공 응답에서 한국발 일본 왕복 노선을 찾지 못했다")
-        self._routes = sorted(set(routes), key=lambda route: (route.origin, route.destination))
-        return list(self._routes)
+            self._airport_rows[origin] = {
+                "iata": origin,
+                "country": origin_item["countryCode"],
+            }
+            for destination in wanted_destinations:
+                item = japan_by_code.get(destination)
+                if item is None:
+                    raise AdapterError(
+                        f"이스타항공 공항 응답에 중앙 노선 {origin}->{destination}의 "
+                        "도착지가 없다"
+                    )
+                self._airport_rows[destination] = {
+                    "iata": destination,
+                    "country": item["countryCode"],
+                }
 
     # ------------------------------------------------------------------
     # 달력 fetch

@@ -10,7 +10,9 @@ from ftd.adapter import (
     ParseError,
     PriceObs,
     RawCapture,
+    RouteConfigError,
     ZeroAmountError,
+    load_routes,
 )
 
 
@@ -88,6 +90,43 @@ def test_capture_needs_status_or_transport_error():
                    req_destination="KIX", req_trip_type="OW", req_pos="KOR",
                    req_currency="KRW", req_date_from="2026-10-01",
                    req_date_to="2026-11-01", parser_version="v1")
+
+
+# --- 중앙 노선 문서 ----------------------------------------------------------
+
+
+def test_repository_route_document_excludes_jeju_departures_for_jeju_air():
+    routes = load_routes("7C")
+
+    assert len(routes) == 27
+    assert all(route.origin != "CJU" for route in routes)
+    assert (routes[0].origin, routes[0].destination) == ("GMP", "CTS")
+
+
+def test_route_document_is_fully_validated(tmp_path):
+    path = tmp_path / "routes.toml"
+    path.write_text(
+        'version = 1\n'
+        '[carriers.LJ]\n'
+        'routes = ["ICN-KIX"]\n'
+        '[carriers."7C"]\n'
+        'routes = ["CJU-KIX", "CJU-KIX"]\n',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(RouteConfigError, match="중복"):
+        load_routes("LJ", path)
+
+
+def test_missing_carrier_route_table_fails_closed(tmp_path):
+    path = tmp_path / "routes.toml"
+    path.write_text(
+        'version = 1\n[carriers.LJ]\nroutes = ["ICN-KIX"]\n',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(RouteConfigError, match="carriers.7C"):
+        load_routes("7C", path)
 
 
 # --- 0건의 두 가지 뜻 ---------------------------------------------------------

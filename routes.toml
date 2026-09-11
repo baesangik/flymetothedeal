@@ -1,0 +1,95 @@
+# 수집 대상 노선의 단일 기준 문서.
+#
+# 형식은 항공사 IATA 코드 아래 "출발 IATA-도착 IATA" 배열이다. 노선을 추가하거나
+# 빼면 다음 수집 실행부터 적용된다. 항공사 UI에 표시된 취항지는 이 목록을 자동으로
+# 늘리지 않는다.
+version = 1
+
+[carriers.LJ]
+routes = [
+  "ICN-CTS",
+  "ICN-FUK",
+  "ICN-ISG",
+  "ICN-KIX",
+  "ICN-KKJ",
+  "ICN-NGO",
+  "ICN-NRT",
+  "ICN-OKA",
+  "ICN-SHI",
+  "ICN-TAK",
+  "ICN-UKB",
+  "PUS-CTS",
+  "PUS-FUK",
+  "PUS-KIX",
+  "PUS-NGO",
+  "PUS-NRT",
+  "PUS-OKA",
+  "PUS-SHI",
+]
+
+[carriers."7C"]
+# 제주(CJU)-일본은 예약 UI에 표시되지만 경유편이고 서울 직항보다 비싸므로
+# 수집하지 않는다. 아래 목록에는 직항 수집 가치가 있는 출발지만 둔다.
+routes = [
+  "GMP-CTS",
+  "GMP-FUK",
+  "GMP-KIX",
+  "GMP-NRT",
+  "ICN-CTS",
+  "ICN-FSZ",
+  "ICN-FUK",
+  "ICN-HIJ",
+  "ICN-HKD",
+  "ICN-KIX",
+  "ICN-KOJ",
+  "ICN-MYJ",
+  "ICN-NGO",
+  "ICN-NRT",
+  "ICN-OIT",
+  "ICN-OKA",
+  "ICN-UKB",
+  "PUS-CTS",
+  "PUS-FSZ",
+  "PUS-FUK",
+  "PUS-HIJ",
+  "PUS-KIX",
+  "PUS-MYJ",
+  "PUS-NGO",
+  "PUS-NRT",
+  "PUS-OIT",
+  "PUS-OKA",
+]
+
+[carriers.TW]
+routes = [
+  "CJJ-FUK",
+  "CJJ-KIX",
+  "CJU-FUK",
+  "CJU-KIX",
+  "ICN-CTS",
+  "ICN-FUK",
+  "ICN-HSG",
+  "ICN-KIX",
+  "ICN-KMJ",
+  "ICN-NRT",
+  "ICN-OKA",
+  "PUS-CTS",
+  "PUS-FUK",
+  "PUS-KIX",
+  "PUS-NRT",
+  "TAE-CTS",
+  "TAE-FUK",
+  "TAE-KIX",
+  "TAE-NRT",
+]
+
+[carriers.ZE]
+routes = [
+  "ICN-CTS",
+  "ICN-FUK",
+  "ICN-KIX",
+  "ICN-KOJ",
+  "ICN-NRT",
+  "ICN-OKA",
+  "ICN-TKS",
+]

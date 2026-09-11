@@ -43,11 +43,12 @@
 | 파일/디렉터리 | 역할 |
 |---|---|
 | `schema.sql` | DDL. 3층(raw_capture / price_obs / 마스터). append-only를 트리거로 강제 |
+| `routes.toml` | 항공사별 수집 대상 노선의 단일 기준. 사람이 수정하며 UI 표시 노선으로 자동 확장하지 않음 |
 | `ftd/db.py` | SQLite 접근. 스키마 적용, flock 단일 writer, 원본 gzip 저장/복원 |
-| `ftd/adapter.py` | 항공사 어댑터 경계. `Route` / `RawCapture` / `PriceObs` / `CarrierAdapter`, 공용 경계 검사(`require_supported` / `assert_parsable` / `capture_fields`) |
+| `ftd/adapter.py` | 항공사 어댑터 경계. 중앙 노선 문서 로딩, `Route` / `RawCapture` / `PriceObs` / `CarrierAdapter`, 공용 경계 검사 |
 | `ftd/browser.py` | 어댑터 공용 실제(화면 표시) Chrome 세션과 공통 부분(`ChromeAdapter`), 오버레이 닫기. headless 없음, 요청은 페이지 안에서 |
-| `ftd/jinair_adapter.py` | 진에어 한국발 일본 왕복 노선/달력 |
-| `ftd/runner.py` | 수집 러너. fetch → raw 커밋 → parse → rows 커밋, 노선 탐색 폴백, 재파싱, 카나리아 |
+| `ftd/jinair_adapter.py` | 진에어 한국발 일본 왕복 달력 |
+| `ftd/runner.py` | 수집 러너. 중앙 노선 순회, fetch → raw 커밋 → parse → rows 커밋, 재파싱, 카나리아 |
 | `tests/` | 단위·계약 테스트 |
 | `tests/fixtures/raw/` | 실제 응답을 저장한 테스트 fixture |
 | `legacy/` | 구 fli/Google Flights 수집기와 그 테스트·픽스처. 참고용 보관이며 유지보수하지 않고, `pytest` 수집 대상도 아니다 |
@@ -76,6 +77,8 @@
   해결할 수 있는지 확인한다.
 - 항공사 응답 구조를 기억이나 추측으로 구현하지 않는다. 실제 응답을
   캡처해서 확인한 필드만 코드로 옮긴다.
+- 가격 수집 대상은 `routes.toml`만 기준으로 삼는다. 항공사 UI/API에 표시된
+  노선으로 자동 추가하거나 과거 수집 이력으로 폴백하지 않는다.
 - 항공사별 테이블을 만들지 않는다. 차이는 `ftd/adapter.py`의 인터페이스 뒤로
   흡수하고, 고유 필드는 `extras` JSON이나 원본 재조회로 해결한다.
 - `parse`는 순수함수다. 네트워크 접근 금지. `RawCapture.body`만 받아 행을 뱉는다.

@@ -1,7 +1,7 @@
 """트리니티항공 한국발 일본 왕복 달력 어댑터.
 
-화면 표시 일반 Chrome으로 메인 예약 화면을 연 뒤(:mod:`ftd.browser`), 페이지가 포함한 실제 공항/
-노선 데이터에서 홈페이지(``HP``)에 열려 있는 한일 직항만 고른다. 가격은 화면의
+화면 표시 일반 Chrome으로 메인 예약 화면을 연다(:mod:`ftd.browser`). 수집 노선은
+중앙 문서에서 읽고, 가격은 화면의
 달력이 사용하는 ``POST /ajax/booking/getLowestFare`` 응답을 그대로 캡처한다.
 
 2026-09-10 실제 화면과 ICN-KIX 응답에서 확인한 계약은 다음과 같다.
@@ -46,7 +46,6 @@ from ftd.adapter import (
     ParseError,
     PriceObs,
     RawCapture,
-    Route,
     assert_parsable,
     capture_fields,
     require_supported,
@@ -98,8 +97,6 @@ class TrinityAirwaysAdapter(ChromeAdapter):
 
     carrier = "TW"
     parser_version = "trinity-calendar-2"
-    #: 요청한 노선 방향에 해당하는 endpoint.
-    primary_endpoint = "calendar_rt"
 
     label = "트리니티항공"
     booking_url = BOOKING_URL
@@ -115,7 +112,7 @@ class TrinityAirwaysAdapter(ChromeAdapter):
         self._japan_date_to: date | None = None
 
     # ------------------------------------------------------------------
-    # 정상 Chrome / 노선 발견
+    # 정상 Chrome / 공항 메타데이터
     # ------------------------------------------------------------------
 
     def _ready_locator(self, page: Page):
@@ -142,10 +139,11 @@ class TrinityAirwaysAdapter(ChromeAdapter):
             raise AdapterError("AirportLayerUtil 초기화 응답이 성공이 아니다")
         return config
 
-    def routes(self) -> list[Route]:
-        if self._routes is not None:
-            return list(self._routes)
+    def _load_airport_rows(self) -> None:
+        """페이지 초기화 응답에서 공항 메타데이터와 판매 종료일을 읽는다.
 
+        수집 대상 노선 자체는 중앙 문서에서 읽는다.
+        """
         config = self._airport_config(self._ensure_page())
         try:
             data = config["data"]
@@ -187,16 +185,13 @@ class TrinityAirwaysAdapter(ChromeAdapter):
                     raise AdapterError("트리니티 도착 노선 공항 코드가 없다")
                 direct_hp[key] = item
 
-        route_pairs = sorted(
-            (o, d)
-            for o, d in direct_hp
-            if o in korean and d in japanese and (d, o) in direct_hp
-        )
-        if not route_pairs:
-            raise AdapterError("페이지 데이터에서 한국발 일본 왕복 직항을 찾지 못했다")
-
-        for o, d in route_pairs:
-            item = direct_hp[(o, d)]
+        for route in self.routes():
+            o, d = route.origin, route.destination
+            item = direct_hp.get((o, d))
+            if o not in korean or d not in japanese or item is None:
+                raise AdapterError(
+                    f"트리니티 공항 응답에 중앙 노선 {o}->{d}의 공항 정보가 없다"
+                )
             self._airport_rows[o] = {
                 "iata": o,
                 "name": item.get("deptAirportName"),
@@ -211,8 +206,15 @@ class TrinityAirwaysAdapter(ChromeAdapter):
             raise AdapterError("트리니티 노선 데이터에 공항 이름이 없다")
 
         self._japan_date_to = _compact_date(horizon, label="판매 종료일")
-        self._routes = [Route(self.carrier, o, d) for o, d in route_pairs]
-        return list(self._routes)
+
+    def _load_japan_date_to(self, page: Page) -> None:
+        """페이지 초기화 응답에서 일본 노선의 판매 종료일만 읽는다."""
+        config = self._airport_config(page)
+        try:
+            raw = json.loads(config["data"]["contiFareSearchAvailDateList"])["JAP"]
+        except (KeyError, TypeError, json.JSONDecodeError) as exc:
+            raise AdapterError("트리니티 판매 종료일 초기화 구조가 바뀌었다") from exc
+        self._japan_date_to = _compact_date(raw, label="판매 종료일")
 
     # ------------------------------------------------------------------
     # 가격 fetch / 순수 parse
@@ -222,6 +224,8 @@ class TrinityAirwaysAdapter(ChromeAdapter):
         require_supported(self, o, d, trip_type, pos, label=self.label)
 
         page = self._ensure_page()
+        if self._japan_date_to is None:
+            self._load_japan_date_to(page)
         assert self._japan_date_to is not None
         today = datetime.now(ZoneInfo("Asia/Seoul")).date()
         request_fields = {

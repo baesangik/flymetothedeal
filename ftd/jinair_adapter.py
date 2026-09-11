@@ -1,7 +1,7 @@
 """진에어 한국발 일본 왕복 달력 어댑터.
 
-화면 표시 일반 Chrome으로 예약 페이지를 연다(:mod:`ftd.browser`). 노선은 출발지
-선택 후 실제로 활성화되는 일본 도착지만 사용하고, 가격 JSON은 **그 페이지 안에서**
+화면 표시 일반 Chrome으로 예약 페이지를 연다(:mod:`ftd.browser`). 수집 노선은
+중앙 문서에서 읽고, 가격 JSON은 **그 페이지 안에서**
 ``fetch``로 받는다. Playwright의 ``context.request``는 쓰지 않는다 — 그건
 드라이버(Node)가 보내는 별개의 HTTP라서, Cloudflare를 통과하려고 정상 Chrome을
 띄운 의미가 정작 가격 요청에서 사라진다.
@@ -62,7 +62,6 @@ from ftd.adapter import (
     ParseError,
     PriceObs,
     RawCapture,
-    Route,
     assert_parsable,
     capture_fields,
     require_supported,
@@ -120,9 +119,6 @@ class JinAirAdapter(ChromeAdapter):
 
     carrier = "LJ"
     parser_version = "jinair-calendar-2"
-    #: 요청한 노선 방향에 해당하는 endpoint. calendar_rt_in은 같은 왕복의
-    #: 귀국 구간이지 별도 수집 노선이 아니다.
-    primary_endpoint = "calendar_rt_out"
 
     label = "진에어"
     booking_url = BOOKING_URL
@@ -138,7 +134,7 @@ class JinAirAdapter(ChromeAdapter):
         super().__init__(profile_dir=profile_dir, channel=channel, timeout_ms=timeout_ms)
 
     # ------------------------------------------------------------------
-    # 정상 브라우저 세션 / 노선 발견
+    # 정상 브라우저 세션 / 공항 메타데이터
     # ------------------------------------------------------------------
 
     def _ready_locator(self, page: Page):
@@ -245,28 +241,32 @@ class JinAirAdapter(ChromeAdapter):
                 return
         raise AdapterError(f"활성 공항 버튼 {code}를 찾지 못했다")
 
-    def routes(self) -> list[Route]:
-        """UI에서 한국 출발지별 활성 일본 도착지를 읽는다.
+    def _load_airport_rows(self) -> None:
+        """UI 응답에서 공항 메타데이터를 읽는다.
 
         공항 선택 레이어만 열고 닫으므로 가격 JSON 요청은 발생하지 않는다.
-        결과는 세션 동안 캐시한다.
+        수집 대상 노선 자체는 중앙 문서에서 읽는다.
         """
-        if self._routes is not None:
-            return list(self._routes)
+        configured = self.routes()
+        destinations_by_origin: dict[str, set[str]] = {}
+        for route in configured:
+            destinations_by_origin.setdefault(route.origin, set()).add(route.destination)
 
         page = self._ensure_page()
         origin_button, destination_button = self._itinerary_buttons(page)
         layer = self._open_airport_layer(origin_button, page)
         origin_rows = [x for x in self._country_airports(layer)["한국"] if x["enabled"]]
-        origins = [x["code"] for x in origin_rows]
-        for row in origin_rows:
+        origin_by_code = {row["code"]: row for row in origin_rows}
+        for origin in destinations_by_origin:
+            row = origin_by_code.get(origin)
+            if row is None:
+                raise AdapterError(f"진에어 공항 응답에 중앙 노선의 출발지 {origin}이 없다")
             self._airport_rows[row["code"]] = {
                 "iata": row["code"], "name": row["name"], "country": "KR"
             }
         self._close_airport_layer(layer)
 
-        routes: list[Route] = []
-        for origin in origins:
+        for origin, wanted_destinations in destinations_by_origin.items():
             origin_button, destination_button = self._itinerary_buttons(page)
             layer = self._open_airport_layer(origin_button, page)
             self._click_airport(layer, origin)
@@ -275,22 +275,20 @@ class JinAirAdapter(ChromeAdapter):
             _, destination_button = self._itinerary_buttons(page)
             layer = self._open_airport_layer(destination_button, page)
             japan = self._country_airports(layer)["일본"]
-            for row in japan:
-                if row["enabled"]:
-                    self._airport_rows[row["code"]] = {
-                        "iata": row["code"], "name": row["name"], "country": "JP"
-                    }
-            routes.extend(
-                Route(self.carrier, origin, row["code"])
-                for row in japan
-                if row["enabled"]
-            )
+            destination_by_code = {
+                row["code"]: row for row in japan if row["enabled"]
+            }
+            for destination in wanted_destinations:
+                row = destination_by_code.get(destination)
+                if row is None:
+                    raise AdapterError(
+                        f"진에어 공항 응답에 중앙 노선 {origin}->{destination}의 "
+                        "활성 도착지가 없다"
+                    )
+                self._airport_rows[destination] = {
+                    "iata": destination, "name": row["name"], "country": "JP"
+                }
             self._close_airport_layer(layer)
-
-        if not routes:
-            raise AdapterError("UI에서 한국발 일본 노선을 하나도 찾지 못했다")
-        self._routes = sorted(set(routes), key=lambda r: (r.origin, r.destination))
-        return list(self._routes)
 
     # ------------------------------------------------------------------
     # 가격 fetch / 순수 parse

@@ -21,14 +21,15 @@
 | 파일 | 역할 |
 |---|---|
 | `schema.sql` | DDL. append-only/불변을 트리거로, `amount>0`을 CHECK로 강제 |
+| `routes.toml` | 항공사별 수집 대상 노선의 단일 수정 문서 |
 | `ftd/db.py` | SQLite 접근. flock 단일 writer, 원본 gzip 저장/복원 |
-| `ftd/adapter.py` | 어댑터 경계. `Route` / `RawCapture` / `PriceObs` / `CarrierAdapter` |
+| `ftd/adapter.py` | 중앙 노선 문서 로딩과 어댑터 경계 |
 | `ftd/browser.py` | 어댑터 공용 실제(화면 표시) Chrome 세션, 봇 차단 감지, 페이지 안 요청 |
-| `ftd/jinair_adapter.py` | 진에어 한국발 일본 왕복 노선 발견/달력 수집 |
-| `ftd/jejuair_adapter.py` | 제주항공 메인 예약 UI, 한국발 일본 왕복 노선/달력 |
-| `ftd/trinity_adapter.py` | 트리니티항공 한국발 일본 왕복 노선/달력 수집 |
-| `ftd/eastarjet_adapter.py` | 이스타항공 예약 API의 한국발 일본 왕복 노선/달력 수집 |
-| `ftd/runner.py` | 수집 러너와 재파싱, 노선 탐색 폴백, 미운항 카나리아 |
+| `ftd/jinair_adapter.py` | 진에어 한국발 일본 왕복 달력 수집 |
+| `ftd/jejuair_adapter.py` | 제주항공 메인 예약 UI의 왕복 달력 수집 |
+| `ftd/trinity_adapter.py` | 트리니티항공 한국발 일본 왕복 달력 수집 |
+| `ftd/eastarjet_adapter.py` | 이스타항공 예약 API의 왕복 달력 수집 |
+| `ftd/runner.py` | 중앙 노선 순회, 수집·재파싱, 미운항 카나리아 |
 | `ftd/collect_all.py` | 등록된 모든 항공사 어댑터를 순차 실행하는 진입점 |
 | `ftd/web.py` / `ftd/web.html` | 저장된 최신 가격을 읽기 전용으로 조회하는 FastAPI/API 화면 |
 
@@ -36,6 +37,18 @@ DB 파일은 `data/ftd.db`다.
 
 `legacy/` 는 구 fli/Google Flights 수집기와 그 테스트·픽스처다. 참고용으로만
 두고 유지보수하지 않으며, `pytest` 수집 대상이 아니다.
+
+## 수집 대상 노선
+
+`routes.toml`이 모든 항공사의 가격 수집 대상을 정하는 단일 기준이다. 항공사
+IATA 코드 아래에 `"ICN-KIX"` 형식으로 추가·삭제하면 다음 실행부터 적용된다.
+파일이 없거나 형식·IATA 코드·중복이 잘못되면 수집은 fail-closed로 중단하며,
+항공사 UI의 표시 노선이나 과거 수집 이력으로 자동 폴백하지 않는다.
+
+제주항공 예약 UI는 2026-09-11 기준 한국발 일본 38개를 표시하지만, CJU 출발
+11개는 경유편이고 서울 직항보다 비싸 수집 대상에서 제외했다. 따라서 현재
+제주항공 설정은 GMP/ICN/PUS 출발 27개다. 공항 이름과 국가는 설정 파일에
+적지 않고 기존 원칙대로 항공사 공항 응답에서만 채운다.
 
 ## 자연키
 
@@ -77,10 +90,8 @@ trip_type, point_of_sale, currency, price_kind
   요청에서 사라지므로 쓰지 않는다.
 * CAPTCHA/Cloudflare 확인 화면이나 HTTP 403/429를 보면 우회·자동
   재시도 없이 `BotChallengeError`로 중단한다.
-* 첫 페이지의 공항 선택 데이터로 한국 출발지별 활성 일본 도착지를
-  읽는다. 출발지 없이 도착지 버튼을 누르면 진에어 화면이 먼저 출발지를
-  선택하라고 막기 때문에, 한국 출발지를 한 번씩 선택하고 그때 활성화되는
-  일본 도착지만 모은다. 하드코딩한 노선표는 없다.
+* 수집 노선은 `routes.toml`에서 읽는다. DB에 처음 보는 공항이 있을 때만 공항
+  선택 응답에서 그 노선에 필요한 이름·국가를 보충한다.
 * 노선 1개당 가격 요청은 두 번이다. 진에어 화면도 목적지를 선택하는 순간
   출국일 클릭 전에 두 응답을 모두 미리 받는다.
 
@@ -95,7 +106,7 @@ trip_type, point_of_sale, currency, price_kind
 오면(귀국 달력 실측) 그 날짜도 그대로 남긴다.
 
 달력 월 이동이나 날짜 버튼 클릭에는 추가 가격 요청이 없다. 브라우저
-세션과 노선 목록은 어댑터 인스턴스 하나를 닫지 않고 재사용해야 한다.
+브라우저 세션은 어댑터 인스턴스 하나를 닫지 않고 재사용해야 한다.
 두 번째 `{D}{O}` URL은 별도의 역방향 왕복 검색이 아니다. 원래 `O→D` 왕복
 예약에서 출국일을 고른 다음 귀국일 달력을 표시하는 데 쓰이는 응답이며,
 화면은 미리 받은 배열을 재사용한다. 저장할 때만 실제 귀국 구간 방향인
@@ -112,10 +123,9 @@ trip_type, point_of_sale, currency, price_kind
 `searchlowestFareCalendar.json` 응답을 그대로 캡처한다. 브라우저 밖 요청은
 사용하지 않는다.
 
-노선도 같은 예약 카드의 공항 선택 UI에서 읽는다. `서울(모든 공항)` 같은 광역
-선택지와 편도 전용 도착지를 제외하고, 각 한국 출발 공항을 클릭했을 때 일본
-탭에 활성화되는 도착지만 Route로 만든다. 2026-09-09 라이브 카나리아에서는
-CJU/GMP/ICN/PUS 출발 38개 일본 노선을 확인했다.
+가격 수집 대상은 `routes.toml`에서 읽는다. 예약 카드의 공항 선택 UI는 DB에
+처음 보는 공항의 이름·국가를 보충할 때만 쓰며, 이때도 문서에 적힌 출발지만
+확인한다.
 
 달력 POST 한 번에는 O→D와 D→O가 함께 들어간다. 응답도 두 방향 행이 섞여
 있으므로 각 행의 origin/destination으로 `RT_OUT`/`RT_IN`을 가른다. 표시 총액은
@@ -148,8 +158,8 @@ capture의 `req_date_from`/`req_date_to`는 루프가 정한 값이 아니라 �
 ## 이스타항공 왕복 어댑터
 
 `EastarJetAdapter`는 화면 표시 Chrome 안에서 새 예약 사이트의 공식 API를
-호출한다. 세션 생성 후 출발/도착 공항 응답을 읽어 실제 한국발 일본 왕복 노선만
-선택하며, 이름을 주지 않는 공항 응답에는 이름을 지어 넣지 않는다. 사이트가
+호출한다. 수집 대상은 `routes.toml`에서 읽고, 출발/도착 공항 응답은 DB에 처음
+보는 공항의 메타데이터를 보충할 때만 쓴다. 이름을 주지 않는 공항 응답에는 이름을 지어 넣지 않는다. 사이트가
 "모든 공항"으로 취급하는 `SEL` 같은 광역 코드는 실제 공항 노선에서 제외한다.
 
 달력 `POST /availability/v1/lowFareCalendar` 한 번은 O→D `OUT`과 D→O `IN`을
@@ -219,12 +229,10 @@ fetch  ->  raw 커밋  ->  parse  ->  rows 커밋
 raw를 먼저 커밋해야 파서가 터져도 응답이 남는다. 남아 있으면
 `runner.reparse()`로 재수집 없이 다시 파싱한다.
 
-노선 탐색(`adapter.routes()`)은 DOM에 가장 많이 기대는 단계이고, 여기서 죽으면
-원본을 한 건도 못 남긴 채 그날 수집 전체가 사라진다. 그래서 탐색이 실패하면
-최근 `runner.ROUTE_FALLBACK_MAX_AGE_DAYS`일 안에 **실제로 수집한** 노선
-(`raw_capture`의 `req_origin`/`req_destination`)으로 이어간다. 추측한 노선표는
-쓰지 않고, 폴백일 때는 공항 마스터도 건드리지 않으며 summary에
-`routes_from: "cache"`로 남는다. 봇 차단(`BotChallengeError`)은 폴백하지 않는다.
+`adapter.routes()`는 네트워크를 쓰지 않고 `routes.toml`만 읽는다. 설정 오류는
+그대로 중단하며 과거 capture로 폴백하지 않는다. 정상 전체 수집 summary에는
+`routes_from: "config"`가 남고, 호출자가 노선을 직접 넘긴 테스트·수동 실행은
+`routes_from: "caller"`로 구분된다.
 
 ## 하드 룰
 

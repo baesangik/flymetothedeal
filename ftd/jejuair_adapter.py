@@ -1,7 +1,7 @@
 """제주항공 한국발 일본 왕복 달력 어댑터.
 
-화면 표시 일반 Chrome을 띄우고 CDP로 연결한다(:mod:`ftd.browser`). 노선은 메인
-왕복 예약 카드의 공항 선택창에서 발견하고, 가격은 날짜 레이어의 달력이 보낸
+화면 표시 일반 Chrome을 띄우고 CDP로 연결한다(:mod:`ftd.browser`). 수집 노선은
+중앙 문서에서 읽고, 가격은 날짜 레이어의 달력이 보낸
 ``searchlowestFareCalendar.json`` 응답을 그대로 캡처한다.
 
 한 달씩 요청한다
@@ -81,7 +81,6 @@ from ftd.adapter import (
     ParseError,
     PriceObs,
     RawCapture,
-    Route,
     assert_parsable,
     capture_fields,
     require_supported,
@@ -162,8 +161,6 @@ class JejuAirAdapter(ChromeAdapter):
 
     carrier = "7C"
     parser_version = "jejuair-calendar-3"
-    #: 요청한 노선 방향에 해당하는 endpoint.
-    primary_endpoint = "calendar_rt"
 
     label = "제주항공"
     booking_url = BOOKING_URL
@@ -265,33 +262,35 @@ class JejuAirAdapter(ChromeAdapter):
         )
 
     # ------------------------------------------------------------------
-    # 노선 발견
+    # 공항 메타데이터
     # ------------------------------------------------------------------
 
-    def routes(self) -> list[Route]:
-        """메인 왕복 예약 카드에서 한국발 일본 노선을 실제로 선택해 발견한다.
+    def _load_airport_rows(self) -> None:
+        """메인 왕복 예약 카드의 응답에서 공항 메타데이터를 읽는다.
 
         ``서울(모든 공항)`` 같은 광역 선택지는 제외한다. 편도 전용으로 표시된
-        도착지도 이 어댑터의 왕복 수집 대상에서는 제외한다.
+        도착지도 제외한다. 수집 대상 노선 자체는 중앙 문서에서 읽는다.
         """
-        if self._routes is not None:
-            return list(self._routes)
+        configured = self.routes()
+        destinations_by_origin: dict[str, set[str]] = {}
+        for route in configured:
+            destinations_by_origin.setdefault(route.origin, set()).add(route.destination)
 
         page = self._ensure_page()
         departures = self._station_rows(self._open_departure_layer(page))
-        korean = [
-            row for row in departures
+        korean_by_code = {
+            row["code"]: row
+            for row in departures
             if row["enabled"]
             and row["country"] == "KR"
             and "모든 공항" not in (row["name"] or "")
-        ]
-        if not korean:
-            raise AdapterError("제주항공 UI에서 한국 출발 공항을 찾지 못했다")
+        }
         self._close_station_layer(page)
 
-        routes: list[Route] = []
-        for origin_row in korean:
-            origin = origin_row["code"]
+        for origin, wanted_destinations in destinations_by_origin.items():
+            origin_row = korean_by_code.get(origin)
+            if origin_row is None:
+                raise AdapterError(f"제주항공 공항 응답에 중앙 노선의 출발지 {origin}이 없다")
             self._open_departure_layer(page)
             self._click_station(page, "DEP", origin)
             japan_buttons = self._open_japan_arrivals(page)
@@ -305,21 +304,21 @@ class JejuAirAdapter(ChromeAdapter):
                 and row["country"] == "JP"
                 and row["onlyOneWay"] != "true"
             ]
+            japan_by_code = {row["code"]: row for row in japan}
             self._airport_rows[origin] = {
                 "iata": origin, "name": origin_row["name"], "country": "KR"
             }
-            for row in japan:
-                destination = row["code"]
+            for destination in wanted_destinations:
+                row = japan_by_code.get(destination)
+                if row is None:
+                    raise AdapterError(
+                        f"제주항공 공항 응답에 중앙 노선 {origin}->{destination}의 "
+                        "활성 왕복 도착지가 없다"
+                    )
                 self._airport_rows[destination] = {
                     "iata": destination, "name": row["name"], "country": "JP"
                 }
-                routes.append(Route(self.carrier, origin, destination))
             self._close_station_layer(page)
-
-        if not routes:
-            raise AdapterError("제주항공 응답에서 한국발 일본 노선을 하나도 찾지 못했다")
-        self._routes = sorted(set(routes), key=lambda route: (route.origin, route.destination))
-        return list(self._routes)
 
     # ------------------------------------------------------------------
     # 달력 fetch

@@ -17,7 +17,7 @@ import gzip
 import hashlib
 import sqlite3
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
 from ftd.adapter import PriceObs, RawCapture
@@ -216,32 +216,6 @@ def iter_captures(conn: sqlite3.Connection, carrier: str | None = None,
     sql = f"SELECT * FROM raw_capture WHERE {' AND '.join(where)} ORDER BY captured_at, capture_id"
     for row in conn.execute(sql, params):
         yield _row_to_capture(row)
-
-
-def recent_routes(conn: sqlite3.Connection, carrier: str, endpoint: str | None,
-                  max_age_days: int) -> list[tuple[str, str]]:
-    """최근에 실제로 수집한 노선(방향 포함)을 돌려준다.
-
-    UI에서 노선표를 읽는 데 실패한 날의 폴백이다. 추측한 노선표가 아니라
-    ``max_age_days`` 안에 실제로 요청해서 원본을 받아둔 것만 쓴다.
-
-    ``endpoint``는 그 항공사에서 "요청한 노선 방향"에 해당하는 endpoint다.
-    진에어처럼 한 노선에서 역방향 capture(``calendar_rt_in``)도 만드는 경우
-    그걸 빼야 KIX->ICN 같은 방향이 수집 대상으로 되살아나지 않는다.
-    """
-    cutoff = (datetime.now(UTC) - timedelta(days=max_age_days)).strftime(
-        "%Y-%m-%dT%H:%M:%SZ"
-    )
-    where = ["carrier = ?", "captured_at >= ?"]
-    params: list = [carrier, cutoff]
-    if endpoint is not None:
-        where.append("endpoint = ?")
-        params.append(endpoint)
-    sql = (
-        f"SELECT DISTINCT req_origin, req_destination FROM raw_capture "
-        f"WHERE {' AND '.join(where)} ORDER BY req_origin, req_destination"
-    )
-    return [(row["req_origin"], row["req_destination"]) for row in conn.execute(sql, params)]
 
 
 # ---------------------------------------------------------------------------

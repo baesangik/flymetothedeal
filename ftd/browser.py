@@ -41,7 +41,9 @@ from ftd.adapter import (
     AdapterError,
     BotChallengeError,
     CHALLENGE_MARKERS,
+    DEFAULT_ROUTES_FILE,
     UnsupportedRequest,
+    load_routes,
     looks_like_challenge,
     utc_now,
 )
@@ -349,7 +351,7 @@ class ChromeAdapter:
 
     세 어댑터가 각자 갖고 있던 것 중 사이트 특수성이 없는 것만 여기 모은다:
     세션 수명주기, 파서 전용 인스턴스 가드, 준비 대기와 봇 차단 확인, 오버레이
-    닫기, 노선/공항 캐시. 어떤 화면을 어떻게 누르고 응답을 어떻게 읽는지는
+    닫기, 중앙 노선/공항 캐시. 어떤 화면을 어떻게 누르고 응답을 어떻게 읽는지는
     그대로 어댑터에 남는다.
 
     하위 클래스가 정하는 것::
@@ -374,6 +376,7 @@ class ChromeAdapter:
         self._session: ChromeSession | None = None
         self._routes: list | None = None
         self._airport_rows: dict[str, dict] = {}
+        self.routes_file = DEFAULT_ROUTES_FILE
 
     def __enter__(self):
         try:
@@ -428,7 +431,18 @@ class ChromeAdapter:
         return dismiss_overlays(page, self.overlays, carrier_label=self.label,
                                 timeout_ms=min(self.timeout_ms, 5_000))
 
+    def routes(self) -> list:
+        """중앙 문서에서 이 항공사의 수집 대상만 읽는다. 네트워크를 쓰지 않는다."""
+        if self._routes is None:
+            self._routes = load_routes(self.carrier, self.routes_file)
+        return list(self._routes)
+
+    def _load_airport_rows(self) -> None:
+        """하위 클래스가 항공사 응답에서 공항 메타데이터를 채운다."""
+        raise NotImplementedError
+
     def airport_rows(self) -> list[dict]:
         """수집 노선에 필요한 공항만, 항공사 응답에 있던 값 그대로 돌려준다."""
-        self.routes()
+        if not self._airport_rows:
+            self._load_airport_rows()
         return [self._airport_rows[key] for key in sorted(self._airport_rows)]
