@@ -37,6 +37,7 @@ def test_carrier_names_include_registered_adapters():
     assert CARRIER_NAMES == {
         "LJ": "진에어",
         "7C": "제주항공",
+        "ZE": "이스타항공",
     }
 
 

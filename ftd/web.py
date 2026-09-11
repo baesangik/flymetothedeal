@@ -24,6 +24,7 @@ INDEX_HTML = Path(__file__).with_name("web.html")
 CARRIER_NAMES = {
     "LJ": "진에어",
     "7C": "제주항공",
+    "ZE": "이스타항공",
 }
 
 
