@@ -18,6 +18,9 @@
   쓰면 자연키가 같은 다른 날 가격과 섞이므로 ``amount``는 NULL이다.
 * 응답의 ``OW``는 O->D ``RT_OUT``, ``RT``는 D->O ``RT_IN``이다. 상대편 날짜를
   포함하지 않으므로 pair_date/itinerary_key는 비워 둔다.
+* 응답 서버의 날짜 경계가 한국 시간보다 늦게 넘어가 요청 시작일 바로 앞의
+  날짜가 붙을 수 있다(2026-09-13 02:44 KST 실측에서 2026-09-12 한 날). 창 앞의
+  날짜는 버리되, 창 안의 누락과 창 뒤의 초과 날짜는 계속 fail-closed한다.
 * 일반 request context에서 같은 POST를 재현하면 Akamai가 403을 반환했다. 따라서
   우회하지 않고 실제 페이지의 ``calendarLowestFareAppend``가 보내는 AJAX 응답을
   Playwright로 관찰한다.
@@ -96,7 +99,7 @@ class TrinityAirwaysAdapter(ChromeAdapter):
     """트리니티항공 한국 POS/KRW 한국발 일본 왕복 달력 수집기."""
 
     carrier = "TW"
-    parser_version = "trinity-calendar-2"
+    parser_version = "trinity-calendar-3"
 
     label = "트리니티항공"
     booking_url = BOOKING_URL
@@ -326,12 +329,20 @@ class TrinityAirwaysAdapter(ChromeAdapter):
             if sale_yn not in {"Y", "N"}:
                 raise ParseError(f"트리니티 routeSaleYnMap[{sale_key!r}]={sale_yn!r}")
 
+            seen_dates: set[date] = set()
             actual_dates: set[date] = set()
             for raw_key, raw_value in values.items():
                 travel_day = _compact_date(raw_key, label=f"{payload_key} key")
-                if travel_day in actual_dates:
+                if travel_day in seen_dates:
                     raise ParseError(f"트리니티 {payload_key} 중복 날짜={travel_day}")
-                actual_dates.add(travel_day)
+                seen_dates.add(travel_day)
+                if travel_day > date_to:
+                    raise ParseError(
+                        f"트리니티 {payload_key} 날짜 {travel_day}가 "
+                        f"요청 창 {date_from}..{date_to} 뒤로 넘친다"
+                    )
+                if travel_day >= date_from:
+                    actual_dates.add(travel_day)
                 if not isinstance(raw_value, str):
                     raise ParseError(
                         f"트리니티 {payload_key}[{raw_key}] 값이 문자열이 아니다"
@@ -369,7 +380,6 @@ class TrinityAirwaysAdapter(ChromeAdapter):
                     raise ParseError(f"트리니티 {payload_key}[{raw_key}] 음수 운임")
 
                 is_operating = operating == "Y"
-                operating_flags.append(is_operating)
                 has_sellable_cabin = sold_out == "N" or (
                     business_operating == "Y" and business_sold_out == "N"
                 )
@@ -394,6 +404,12 @@ class TrinityAirwaysAdapter(ChromeAdapter):
                     and has_sellable_cabin
                     else None
                 )
+
+                # 서버 날짜가 아직 전날이면 창 앞의 하루가 붙는다. 값 구조와
+                # req != wire 검사는 위에서 그대로 수행하고, 관측 행만 버린다.
+                if travel_day < date_from:
+                    continue
+                operating_flags.append(is_operating)
 
                 rows.append(
                     PriceObs(

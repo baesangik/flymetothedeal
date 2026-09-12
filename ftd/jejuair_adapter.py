@@ -10,8 +10,9 @@
 2026-09-10 실측(ICN->KIX)으로 확인한 응답 규칙이다.
 
 * 요청 본문의 ``searchStartDate``는 **달력이 지금 보여주는 첫 달의 1일**이다.
-* 응답은 ``[max(searchStartDate, 오늘-2일) .. searchStartDate 다음 달의 말일]``을
-  덮는다. 방향(O->D, D->O) 두 개가 한 응답에 함께 온다.
+* 응답은 대체로 ``[max(searchStartDate, 오늘-2일) .. searchStartDate 다음 달의 말일]``을
+  덮는다. 방향(O->D, D->O) 두 개가 한 응답에 함께 오지만, 과거 날짜를 자르는
+  시작점은 방향마다 하루 다를 수 있다.
 * 창 앞쪽에 며칠이 더 붙어 오기도 한다(실측: ``2027-01-01`` 응답에 ``2026-12-31``
   이 하나 붙었다). 그 날짜는 앞 capture가 이미 덮었으므로 파서가 버린다. 반대로
   창 뒤로 넘치는 건 본 적이 없어서 fail-closed 대상이다.
@@ -160,7 +161,7 @@ class JejuAirAdapter(ChromeAdapter):
     """
 
     carrier = "7C"
-    parser_version = "jejuair-calendar-4"
+    parser_version = "jejuair-calendar-5"
 
     label = "제주항공"
     booking_url = BOOKING_URL
@@ -778,12 +779,13 @@ class JejuAirAdapter(ChromeAdapter):
     def _assert_directions_cover_window(cap: RawCapture, rows: list[PriceObs],
                                         expected: dict, window_from: date,
                                         window_to: date) -> None:
-        """양방향이 요청 창의 **끝까지 연속으로** 왔는지 본다.
+        """각 방향이 요청 창의 **끝까지 연속으로** 왔는지 본다.
 
         서버는 창의 앞쪽 며칠(오늘 이전)을 잘라내지만 뒤쪽은 자르지 않는다
-        (실측 3건: 09-08..10-31 / 11-01..12-31 / 01-01..02-28). 그래서 시작은
-        창 안이기만 하면 되고, 끝은 창의 마지막 날과 같아야 하며, 그 사이는
-        빠진 날이 없어야 한다. 두 방향의 날짜 집합도 같아야 한다.
+        (실측 3건: 09-08..10-31 / 11-01..12-31 / 01-01..02-28). 2026-09-13
+        GMP<->CTS 실측에서는 출국이 09-10, 귀국이 09-11부터 시작했다. 따라서
+        방향별 시작은 창 안이기만 하면 되고, 끝은 창의 마지막 날과 같아야 하며,
+        각 방향 안에서는 빠진 날이 없어야 한다.
         """
         by_direction: dict[tuple[str, str], set[date]] = {}
         for row in rows:
@@ -796,7 +798,6 @@ class JejuAirAdapter(ChromeAdapter):
                 f"제주항공 달력 방향 누락: expected={sorted(expected)}, "
                 f"wire={sorted(by_direction)}"
             )
-        reference: set[date] | None = None
         for direction in sorted(expected):
             dates = by_direction[direction]
             first, last = min(dates), max(dates)
@@ -810,10 +811,4 @@ class JejuAirAdapter(ChromeAdapter):
                 gaps = sorted(d.isoformat() for d in (span - dates))[:3]
                 raise ParseError(
                     f"제주항공 달력 날짜가 연속이 아니다 {direction}: 빠진 날={gaps}"
-                )
-            if reference is None:
-                reference = dates
-            elif dates != reference:
-                raise ParseError(
-                    f"제주항공 달력 두 방향의 날짜 집합이 다르다 {direction}"
                 )

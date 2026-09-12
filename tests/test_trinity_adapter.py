@@ -24,6 +24,9 @@ CALENDAR = RAW / "trinity_icnkix_rt_20260910.json"
 #: 2026-09-10 수집을 중단시킨 실제 응답. 당일(20260910) 양방향이 soldOut=N인데
 #: 운임/총액 0, 운임종류 빈 문자열로 왔다.
 CALENDAR_CJJ = RAW / "trinity_cjjkix_rt_20260910.json"
+#: 2026-09-13 02:44 KST 실패 raw. 요청 시작일 09-13보다 서버 응답의 날짜 맵이
+#: 하루 앞선 09-12부터 시작했다.
+CALENDAR_CJJ_FUK_BOUNDARY = RAW / "trinity_cjjfuk_rt_20260913.json"
 
 
 def _capture() -> RawCapture:
@@ -123,6 +126,41 @@ def test_parse_real_response_splits_directions_and_uses_tax_inclusive_total():
     assert outgoing.extras["fareAmount"] == 35_000
     assert outgoing.extras["fareType"] == "EventFare"
     assert incoming.amount == 118_730
+
+
+def test_real_response_discards_dates_before_capture_window():
+    cap = replace(
+        _capture(),
+        captured_at="2026-09-12T17:44:41Z",
+        request_body=(
+            "tripType=RT&bookingType=HI&currency=KRW&depAirport=CJJ&"
+            "arrAirport=FUK&baseDeptAirportCode=CJJ"
+        ),
+        req_origin="CJJ",
+        req_destination="FUK",
+        req_date_from="2026-09-13",
+        body=CALENDAR_CJJ_FUK_BOUNDARY.read_bytes(),
+    )
+
+    rows = TrinityAirwaysAdapter(profile_dir=None).parse(cap)
+
+    assert len(rows) == 197 * 2
+    assert min(row.travel_date for row in rows) == "2026-09-13"
+    assert max(row.travel_date for row in rows) == "2027-03-28"
+    assert "2026-09-12" not in {row.travel_date for row in rows}
+
+
+def test_date_after_capture_window_still_fails_closed():
+    payload = json.loads(CALENDAR.read_bytes())
+    for direction in ("OW", "RT"):
+        raw = payload[direction].pop("20270328")
+        fields = raw.split("|")
+        fields[0] = "20270329"
+        payload[direction]["20270329"] = "|".join(fields)
+    cap = replace(_capture(), body=json.dumps(payload).encode())
+
+    with pytest.raises(ParseError, match="뒤로 넘친다"):
+        TrinityAirwaysAdapter(profile_dir=None).parse(cap)
 
 
 def test_real_response_preserves_sold_out_and_non_operating_days_as_null():

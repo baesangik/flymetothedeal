@@ -28,6 +28,9 @@ from ftd.jejuair_adapter import (
 
 RAW = Path(__file__).parent / "fixtures" / "raw"
 CALENDAR = RAW / "jejuair_icnkix_rt_20260909.json"
+#: 2026-09-13 실패 raw. 과거 날짜 cutoff가 GMP->CTS는 09-10,
+#: CTS->GMP는 09-11로 방향마다 하루 달랐다.
+CALENDAR_GMP_CTS = RAW / "jejuair_gmpcts_rt_20260913.json"
 #: searchStartDate=2027-03-01 응답. 창 앞에 2027-02-28이 하나 붙어 온 실측 사례다.
 CALENDAR_MAR = RAW / "jejuair_icnkix_rt_20270301.json"
 #: 위 응답을 만든 실제 POST 본문(화면이 보낸 그대로).
@@ -186,6 +189,55 @@ def test_days_before_the_window_belong_to_the_previous_capture():
     assert max(r.travel_date for r in rows) == "2027-04-30"
     assert len(rows) == 61 * 2
     assert "2027-02-28" not in {r.travel_date for r in rows}
+
+
+def test_real_response_allows_direction_specific_past_cutoff():
+    """방향별 시작일은 달라도 각각 창 끝까지 연속이면 완전한 응답이다."""
+    request = {
+        "tripRoute": [
+            {
+                "searchStartDate": "2026-09-01",
+                "originAirport": "GMP",
+                "destinationAirport": "CTS",
+            },
+            {
+                "searchStartDate": "2026-09-01",
+                "originAirport": "CTS",
+                "destinationAirport": "GMP",
+            },
+        ],
+        "passengers": [{"type": "ADT", "count": "1"}],
+    }
+    cap = replace(
+        _capture(),
+        captured_at="2026-09-12T17:44:30Z",
+        request_body=urlencode(
+            {
+                "lowestFareCalendar": json.dumps(
+                    request, ensure_ascii=False, separators=(",", ":")
+                ),
+                "pageId": "0000000127",
+            }
+        ),
+        req_origin="GMP",
+        req_destination="CTS",
+        body=CALENDAR_GMP_CTS.read_bytes(),
+    )
+
+    rows = JejuAirAdapter(profile_dir=None).parse(cap)
+
+    by_direction = {
+        (origin, destination): sorted(
+            row.travel_date
+            for row in rows
+            if (row.origin, row.destination) == (origin, destination)
+        )
+        for origin, destination in (("GMP", "CTS"), ("CTS", "GMP"))
+    }
+    assert len(rows) == 103
+    assert by_direction[("GMP", "CTS")][0] == "2026-09-10"
+    assert by_direction[("CTS", "GMP")][0] == "2026-09-11"
+    assert {dates[-1] for dates in by_direction.values()} == {"2026-10-31"}
 
 
 def test_dates_past_the_window_fail_closed():
