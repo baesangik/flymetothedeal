@@ -160,7 +160,7 @@ class JejuAirAdapter(ChromeAdapter):
     """
 
     carrier = "7C"
-    parser_version = "jejuair-calendar-3"
+    parser_version = "jejuair-calendar-4"
 
     label = "제주항공"
     booking_url = BOOKING_URL
@@ -645,10 +645,22 @@ class JejuAirAdapter(ChromeAdapter):
             raise ParseError("제주항공 달력 행이 빈 배열인데 미운항 판정 근거가 없다")
 
         currency = lowfares.get("currencyCode")
-        if currency != cap.req_currency:
+        # 실제 응답(2026-09-10~12 ICN<->HKD)은 창의 모든 행이
+        # ``noFlights=true``이고 운임 객체가 하나도 없을 때만 서버가 통화를
+        # JSON null이 아니라 문자열 "null"로 직렬화했다. 이 경우 금액은
+        # 파싱하지 않고 아래의 명시적 전 행 미운항 판정으로 끝난다. 가격이
+        # 하나라도 있거나 noFlights 근거가 불완전하면 종전대로 fail-closed다.
+        explicit_no_service = currency == "null" and all(
+            isinstance(item, dict)
+            and item.get("noFlights") is True
+            and item.get("lowestFareAmount") is None
+            for item in markets
+        )
+        if currency != cap.req_currency and not explicit_no_service:
             raise ParseError(
                 f"제주항공 달력 currency={currency!r}, 요청={cap.req_currency!r}"
             )
+        normalized_currency = cap.req_currency if explicit_no_service else currency
         if lowfares.get("includeTaxesAndFees") is not True:
             raise ParseError("제주항공 달력이 세금/수수료 포함 총액 응답이 아니다")
         source = lowfares.get("source")
@@ -746,7 +758,7 @@ class JejuAirAdapter(ChromeAdapter):
                     travel_date=travel_date.isoformat(),
                     trip_type=expected[direction],
                     point_of_sale=cap.req_pos,
-                    currency=currency,
+                    currency=normalized_currency,
                     price_kind="calendar",
                     amount=amount,
                     extras=extras,

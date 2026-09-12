@@ -254,6 +254,30 @@ def test_all_explicit_no_flights_is_no_service():
         JejuAirAdapter(profile_dir=None).parse(cap)
 
 
+def test_real_all_no_flights_shape_accepts_string_null_currency():
+    # 2026-09-10~12 실제 ICN<->HKD capture 3건에서 반복 관측한 형태:
+    # 모든 행이 noFlights=true일 때 currencyCode가 문자열 "null"이었다.
+    payload = json.loads(CALENDAR.read_bytes())
+    lowfares = payload["data"]["lowfares"]
+    lowfares["currencyCode"] = "null"
+    for item in lowfares["lowFareDateMarkets"]:
+        item.pop("lowestFareAmount", None)
+        item["noFlights"] = True
+    cap = replace(_capture(), body=json.dumps(payload).encode())
+
+    with pytest.raises(NoServiceError, match="모든 달력 행"):
+        JejuAirAdapter(profile_dir=None).parse(cap)
+
+
+def test_string_null_currency_with_any_fare_still_fails_closed():
+    payload = json.loads(CALENDAR.read_bytes())
+    payload["data"]["lowfares"]["currencyCode"] = "null"
+    cap = replace(_capture(), body=json.dumps(payload).encode())
+
+    with pytest.raises(ParseError, match="currency='null'"):
+        JejuAirAdapter(profile_dir=None).parse(cap)
+
+
 def test_wire_direction_alias_fails_closed():
     payload = json.loads(CALENDAR.read_bytes())
     payload["data"]["lowfares"]["lowFareDateMarkets"][0]["origin"] = "SEL"
