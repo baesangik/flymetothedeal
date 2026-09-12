@@ -17,13 +17,14 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
 
-from ftd import db
+from ftd import db, itinerary
 
 INDEX_HTML = Path(__file__).with_name("web.html")
 
 CARRIER_NAMES = {
     "LJ": "진에어",
     "7C": "제주항공",
+    "TW": "트리니티항공",
     "ZE": "이스타항공",
 }
 
@@ -219,6 +220,45 @@ def _segment(
     }
 
 
+def _journey_leg(fare: itinerary.Fare) -> dict[str, Any]:
+    """여정 구간 1개. 어느 관측에서 나온 금액인지까지 함께 돌려준다."""
+    return {
+        "carrier": fare.carrier,
+        "carrier_name": CARRIER_NAMES.get(fare.carrier),
+        "origin": fare.origin,
+        "destination": fare.destination,
+        "travel_date": fare.travel_date.isoformat(),
+        "amount": fare.amount,
+        "currency": fare.currency,
+        "point_of_sale": fare.point_of_sale,
+        "trip_type": fare.trip_type,
+        "price_kind": fare.price_kind,
+        "source": fare.source,
+        "obs_id": fare.obs_id,
+        "override_id": fare.override_id,
+        "observed_at": fare.observed_at,
+    }
+
+
+def _journey(journey: itinerary.Journey) -> dict[str, Any]:
+    return {
+        "carrier": journey.carrier,
+        "carrier_name": CARRIER_NAMES.get(journey.carrier),
+        "total_amount": journey.total_amount,
+        "currency": journey.currency,
+        "depart_date": journey.depart_date.isoformat(),
+        "last_date": journey.last_date.isoformat(),
+        "duration_days": journey.duration_days,
+        "nights": list(journey.nights),
+        "stops": list(journey.stops),
+        "legs": [_journey_leg(fare) for fare in journey.fares],
+    }
+
+
+def _codes(value: str | None) -> list[str]:
+    return [part.strip().upper() for part in (value or "").split(",") if part.strip()]
+
+
 def _normalize_iata(value: str, field: str) -> str:
     code = value.strip().upper()
     if len(code) != 3 or not code.isascii() or not code.isalpha():
@@ -276,6 +316,12 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
                     ORDER BY origin, destination
                     """
                 ).fetchall()
+                carriers = conn.execute(
+                    """
+                    SELECT carrier, count(*) AS price_count FROM price_obs_latest
+                    GROUP BY carrier ORDER BY carrier
+                    """
+                ).fetchall()
         except FileNotFoundError as exc:
             raise HTTPException(status_code=503, detail="가격 DB가 아직 없습니다.") from exc
         except sqlite3.Error as exc:
@@ -288,6 +334,14 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
             "routes": [
                 {"origin": row["origin"], "destination": row["destination"]}
                 for row in routes
+            ],
+            "carriers": [
+                {
+                    "carrier": row["carrier"],
+                    "carrier_name": CARRIER_NAMES.get(row["carrier"]),
+                    "price_count": row["price_count"],
+                }
+                for row in carriers
             ],
         }
 
@@ -344,6 +398,136 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
             "return": inbound,
             "latest_observed_at": latest_observed_at,
             "limitations": {
+                "flight_number": "현재 수집하지 않음",
+                "departure_time": "현재 수집하지 않음",
+                "arrival_time": "현재 수집하지 않음",
+            },
+        }
+
+    @app.get("/api/itinerary")
+    async def journeys(
+        stops: Annotated[
+            str, Query(description="경유 순서대로 쉼표로 구분한 IATA 코드. 예: ICN,KIX,ICN")
+        ],
+        date_from: Annotated[date | None, Query(description="여행일 시작")] = None,
+        date_to: Annotated[date | None, Query(description="여행일 끝")] = None,
+        min_nights: Annotated[int, Query(ge=0, le=365, description="구간 사이 최소 체류일")] = 0,
+        max_nights: Annotated[
+            int | None, Query(ge=0, le=365, description="구간 사이 최대 체류일")
+        ] = None,
+        carriers: Annotated[str | None, Query(description="쉼표로 구분한 항공사 코드")] = None,
+        price_kinds: Annotated[
+            str | None, Query(description=f"쉼표로 구분. 허용: {','.join(itinerary.PRICE_KINDS)}")
+        ] = None,
+        currency: Annotated[str, Query(min_length=3, max_length=3)] = itinerary.DEFAULT_CURRENCY,
+        point_of_sale: Annotated[str, Query()] = itinerary.DEFAULT_POINT_OF_SALE,
+        max_total: Annotated[int | None, Query(gt=0, description="총액 상한")] = None,
+        sort: Annotated[str, Query(description=f"허용: {','.join(itinerary.SORTS)}")] = "price",
+        limit: Annotated[int, Query(ge=1, le=itinerary.MAX_LIMIT)] = itinerary.DEFAULT_LIMIT,
+    ) -> dict[str, Any]:
+        """다구간 여정을 총액이 싼 순으로 조합한다.
+
+        규칙은 두 개다. 다음 구간은 앞 구간보다 먼저 출발할 수 없고, 한 여정은
+        한 항공사로만 만든다(편도 관측이 아직 없어 구간 가격이 왕복 구성가격이다).
+        """
+        selected = _codes(carriers)
+        kinds = tuple(_codes(price_kinds) or ())
+        try:
+            query = itinerary.JourneyQuery.from_stops(
+                _codes(stops),
+                date_from=date_from,
+                date_to=date_to,
+                min_nights=min_nights,
+                max_nights=max_nights,
+                carriers=frozenset(selected) if selected else None,
+                currency=currency.upper(),
+                point_of_sale=point_of_sale.upper(),
+                price_kinds=tuple(kind.lower() for kind in kinds) or itinerary.PRICE_KINDS,
+                max_total=max_total,
+                sort=sort,
+                limit=limit,
+            )
+        except itinerary.QueryError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        try:
+            with closing(_readonly_connection(app.state.db_path)) as conn:
+                fares = itinerary.load_fares(conn, query)
+                codes = tuple(dict.fromkeys(query.stops))
+                airport_rows = {
+                    row["iata"]: row
+                    for row in conn.execute(
+                        "SELECT * FROM airport WHERE iata IN "
+                        f"({', '.join('?' for _ in codes)})",
+                        codes,
+                    )
+                }
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=503, detail="가격 DB가 아직 없습니다.") from exc
+        except sqlite3.Error as exc:
+            raise HTTPException(
+                status_code=503, detail=f"가격 DB를 읽을 수 없습니다: {exc}"
+            ) from exc
+
+        result = itinerary.search(fares, query)
+        observed = [fare.observed_at for fare in fares if fare.observed_at]
+        return {
+            "query": {
+                "stops": list(query.stops),
+                "legs": [
+                    {
+                        "origin": leg.origin,
+                        "destination": leg.destination,
+                        "date_from": leg.date_from.isoformat() if leg.date_from else None,
+                        "date_to": leg.date_to.isoformat() if leg.date_to else None,
+                        "min_nights_before": leg.min_nights_before,
+                        "max_nights_before": leg.max_nights_before,
+                    }
+                    for leg in query.legs
+                ],
+                "carriers": sorted(query.carriers) if query.carriers else None,
+                "currency": query.currency,
+                "point_of_sale": query.point_of_sale,
+                "price_kinds": list(query.price_kinds),
+                "max_total": query.max_total,
+                "sort": query.sort,
+                "limit": query.limit,
+                "is_round_trip": query.is_round_trip,
+            },
+            "airports": [
+                _airport(airport_rows.get(code), code)
+                for code in dict.fromkeys(query.stops)
+            ],
+            "journeys": [_journey(journey) for journey in result.journeys],
+            "cheapest": _journey(result.cheapest) if result.cheapest else None,
+            "cheapest_by_carrier": [
+                _journey(journey) for journey in result.cheapest_by_carrier
+            ],
+            "price_calendar": [
+                {
+                    "depart_date": day.depart_date.isoformat(),
+                    "total_amount": day.total_amount,
+                    "carrier": day.carrier,
+                    "carrier_name": CARRIER_NAMES.get(day.carrier),
+                }
+                for day in result.price_calendar
+            ],
+            "n_combinations": result.n_combinations,
+            "n_carriers": result.n_carriers,
+            "n_fares": len(fares),
+            "unavailable": list(result.unavailable),
+            "latest_observed_at": max(observed) if observed else None,
+            "rules": {
+                "date_order": "다음 구간은 앞 구간보다 먼저 출발할 수 없습니다(날짜 기준).",
+                "same_carrier": (
+                    "편도 가격을 아직 수집하지 않아 구간 가격이 왕복 달력의 방향별 "
+                    "구성가격입니다. 그 값은 같은 항공사 왕복 세트 안에서만 "
+                    "유효하므로 한 여정은 한 항공사로만 조합합니다."
+                ),
+                "estimated": (
+                    "총액은 관측된 구간 가격의 합이며 실제 결제 금액이 아닙니다. "
+                    "구간마다 근거 관측 ID를 함께 제공합니다."
+                ),
                 "flight_number": "현재 수집하지 않음",
                 "departure_time": "현재 수집하지 않음",
                 "arrival_time": "현재 수집하지 않음",

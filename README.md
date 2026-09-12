@@ -1,7 +1,7 @@
-# flymetothedeal — Step 1 수집기
+# flymetothedeal
 
-한일 항공권 가격을 매일 수집해서 쌓는다. 다구간 최저가 동선(Step 2)은 아직
-만들지 않는다. 수집은 항공사 사이트에서 직접 한다
+한일 항공권 가격을 매일 수집해서 쌓고, 쌓인 관측으로 다구간 최저가 동선을
+조합한다. 수집은 항공사 사이트에서 직접 한다
 (현재 진에어/제주항공/트리니티항공/이스타항공).
 
 ## 3층 구조
@@ -30,8 +30,9 @@
 | `ftd/trinity_adapter.py` | 트리니티항공 한국발 일본 왕복 달력 수집 |
 | `ftd/eastarjet_adapter.py` | 이스타항공 예약 API의 왕복 달력 수집 |
 | `ftd/runner.py` | 중앙 노선 순회, 수집·재파싱, 미운항 카나리아 |
+| `ftd/itinerary.py` | 다구간 여정 조합. 순수함수 `search`와 DB 로더 `load_fares` |
 | `ftd/collect_all.py` | 등록된 모든 항공사 어댑터를 순차 실행하는 진입점 |
-| `ftd/web.py` / `ftd/web.html` | 저장된 최신 가격을 읽기 전용으로 조회하는 FastAPI/API 화면 |
+| `ftd/web.py` / `ftd/web.html` | 저장된 최신 가격과 여정 조합을 읽기 전용으로 조회하는 FastAPI/화면 |
 
 DB 파일은 `data/ftd.db`다.
 
@@ -265,6 +266,72 @@ Enter를 누를 때까지 열린다. 터미널에서는 아래처럼 같은 작�
 
 진에어 파서는 저장된 실제 왕복 달력 응답 fixture로 검증한다. 테스트 실행 중에는
 라이브 항공사 호출이나 `data/` 아래 실제 DB 적재를 하지 않는다.
+
+## 다구간 여정 조합
+
+`ftd/itinerary.py`는 수집하지 않는다. `price_obs_latest`와
+`fare_override_live`에 이미 쌓인 관측만 읽어 여정을 조합한다. 규칙은 두 개다.
+
+1. **다음 구간은 앞 구간보다 먼저 출발할 수 없다.** 지금 가진 축은 날짜뿐이므로
+   (편명·출발/도착 시각은 수집하지 않는다) `다음 구간 출발일 >= 앞 구간 출발일`로
+   본다. 0일 = 같은 날 환승 허용이며, `min_nights`/`max_nights`로 체류일 하한과
+   상한을 준다.
+2. **한 여정은 한 항공사로만 만든다.** 편도(`OW`) 관측이 아직 없어서 구간 가격이
+   전부 왕복 달력의 방향별 구성가격(`RT_OUT`/`RT_IN`)이고, 그 값은 같은 항공사
+   왕복 세트 안에서만 유효하다. 실제 데이터에는 항공사를 섞으면 더 싼 조합이
+   있지만(실측 창 2026-10-21~11-19: 섞으면 222,100원, 한 항공사로는 238,930원)
+   근거가 없으므로 만들지 않는다. 편도를 수집하면 이 제약을 푼다.
+
+그래서 총액은 **추정**이다. 실제 결제가는 `availability`로 다시 확인해야 하며,
+구간마다 근거 `obs_id`(수동 입력은 `override_id`)를 함께 돌려준다.
+
+조합은 항공사별로 따로 푼다. 뒤에서부터 "이 구간을 이 날짜에 타면 남은 구간 합이
+최소 얼마"(`best`)를 채운 뒤, 그 값을 하한으로 쓰는 최선 우선 탐색으로 상위 N개를
+꺼낸다. 하한이 정확한 최소 합이라서 꺼낸 순서가 곧 총액 순서다. 후보 날짜를 전부
+곱하지 않으므로 4구간·89일 창(조합 379,716개)도 한 번에 수십 ms로 끝난다.
+
+```python
+from ftd import db, itinerary
+
+conn = db.connect()          # 조회만 한다
+query = itinerary.JourneyQuery.from_stops(
+    ["ICN", "KIX", "PUS", "FUK", "ICN"],
+    date_from="2026-10-01", date_to="2026-12-31",
+    min_nights=1, max_nights=14, limit=5,
+)
+result = itinerary.search_db(conn, query)
+result.cheapest.total_amount     # 구간 가격의 합(정수)
+result.cheapest.nights           # 경유지별 체류일
+result.price_calendar            # 첫 구간 출발일별 최저 총액
+result.cheapest_by_carrier       # 항공사별 최저 1개
+result.n_combinations            # 제약을 만족하는 조합의 총 개수
+result.unavailable               # 조합이 안 된 이유(항공사·구간별)
+```
+
+구간마다 다른 날짜 창이 필요하면 `LegQuery`를 직접 만들어 `JourneyQuery(legs=...)`에
+넣는다. 조합이 0건인 것은 오류가 아니라 관측 결과이므로 예외를 던지지 않고
+`unavailable`에 이유를 남긴다. 질의 자체가 성립하지 않을 때만(구간이 이어지지
+않음, 3자리 IATA가 아님, `max_nights < min_nights` 등) `QueryError`다.
+
+### 웹 API
+
+`GET /api/itinerary`
+
+| 파라미터 | 뜻 |
+|---|---|
+| `stops` | 경유 순서대로 쉼표로 구분한 IATA 코드. 예: `ICN,KIX,ICN` |
+| `date_from` / `date_to` | 출발일 창(모든 구간에 적용) |
+| `min_nights` / `max_nights` | 구간 사이 최소·최대 체류일 |
+| `carriers` | 쉼표로 구분한 항공사 코드. 비우면 항공사별로 각각 조합 |
+| `price_kinds` | `availability` / `calendar` / `manual` 중 쉼표로 구분 |
+| `max_total` | 총액 상한 |
+| `sort` | `price`(기본) / `depart_date` / `duration`. 총액 상위 `limit`개 안에서 재정렬 |
+| `limit` | 결과 개수(1..200) |
+
+응답에는 여정 목록, 최저 여정, 항공사별 최저, 출발일별 최저 총액(가격 달력),
+조합 총 개수, 조합이 안 된 구간, 조합에 쓰인 가장 최근 관측 시각, 그리고 위 두
+규칙과 "총액은 추정"을 명시한 `rules`가 들어간다. 웹 화면에서는 같은 기능을
+구간 추가·삭제가 되는 다구간 폼으로 쓴다.
 
 ## 가격 조회 웹
 

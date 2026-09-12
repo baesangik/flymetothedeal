@@ -37,6 +37,7 @@ def test_carrier_names_include_registered_adapters():
     assert CARRIER_NAMES == {
         "LJ": "진에어",
         "7C": "제주항공",
+        "TW": "트리니티항공",
         "ZE": "이스타항공",
     }
 
@@ -178,6 +179,101 @@ def test_prices_rejects_invalid_search(web_client, params, detail):
     response = web_client.get("/api/prices", params=params)
     assert response.status_code == 422
     assert detail in response.json()["detail"]
+
+
+def test_airports_report_collected_carriers(web_client):
+    assert web_client.get("/api/airports").json()["carriers"] == [
+        {"carrier": "LJ", "carrier_name": "진에어", "price_count": 360}
+    ]
+
+
+def test_itinerary_combines_a_round_trip_cheapest_first(web_client):
+    response = web_client.get(
+        "/api/itinerary",
+        params={
+            "stops": "icn,kix,icn",
+            "date_from": "2026-10-01",
+            "date_to": "2026-10-31",
+            "min_nights": 3,
+            "max_nights": 7,
+            "limit": 5,
+        },
+    )
+    assert response.status_code == 200
+    payload = response.json()
+
+    assert payload["query"]["stops"] == ["ICN", "KIX", "ICN"]
+    assert payload["query"]["is_round_trip"] is True
+    assert payload["n_combinations"] > len(payload["journeys"])
+    totals = [journey["total_amount"] for journey in payload["journeys"]]
+    assert totals == sorted(totals) and len(totals) == 5
+
+    journey = payload["journeys"][0]
+    assert journey == payload["cheapest"]
+    assert journey["carrier"] == "LJ"
+    assert journey["carrier_name"] == "진에어"
+    assert journey["stops"] == ["ICN", "KIX", "ICN"]
+    assert [leg["origin"] for leg in journey["legs"]] == ["ICN", "KIX"]
+    dates = [leg["travel_date"] for leg in journey["legs"]]
+    assert dates == sorted(dates)
+    assert 3 <= journey["nights"][0] <= 7
+    assert journey["total_amount"] == sum(leg["amount"] for leg in journey["legs"])
+    assert all(leg["obs_id"] and leg["observed_at"] for leg in journey["legs"])
+    assert all(leg["price_kind"] == "calendar" for leg in journey["legs"])
+
+    assert [day["depart_date"] for day in payload["price_calendar"]] == sorted(
+        day["depart_date"] for day in payload["price_calendar"]
+    )
+    assert payload["cheapest_by_carrier"][0]["carrier"] == "LJ"
+    assert payload["latest_observed_at"] == "2026-09-09T00:00:00Z"
+    assert "한 항공사로만" in payload["rules"]["same_carrier"]
+    assert payload["rules"]["flight_number"] == "현재 수집하지 않음"
+
+
+def test_itinerary_reports_legs_without_collected_prices(web_client):
+    response = web_client.get(
+        "/api/itinerary", params={"stops": "ICN,KIX,NRT"}
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["journeys"] == []
+    assert payload["cheapest"] is None
+    assert any("KIX->NRT" in line for line in payload["unavailable"])
+
+
+def test_itinerary_carrier_filter_without_matches_is_empty(web_client):
+    payload = web_client.get(
+        "/api/itinerary", params={"stops": "ICN,KIX,ICN", "carriers": "7C"}
+    ).json()
+    assert payload["query"]["carriers"] == ["7C"]
+    assert payload["journeys"] == []
+    assert payload["n_carriers"] == 0
+
+
+@pytest.mark.parametrize(
+    "params,detail",
+    [
+        ({"stops": "ICN"}, "2개 이상"),
+        ({"stops": "ICN,ICN"}, "출발지와 도착지가 같다"),
+        ({"stops": "ICN,KIX", "sort": "cheap"}, "sort="),
+        (
+            {"stops": "ICN,KIX", "date_from": "2026-10-05", "date_to": "2026-10-01"},
+            "date_from",
+        ),
+    ],
+)
+def test_itinerary_rejects_invalid_query(web_client, params, detail):
+    response = web_client.get("/api/itinerary", params=params)
+    assert response.status_code == 422
+    assert detail in response.json()["detail"]
+
+
+def test_index_has_multi_city_interface(web_client):
+    text = web_client.get("/").text
+    assert "다구간 여정" in text
+    assert '<form id="journey-form">' in text
+    assert "구간 사이 최소 체류일" in text
+    assert "한 항공사로만" in text
 
 
 def test_health_reports_empty_missing_database(tmp_path):

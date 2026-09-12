@@ -1,0 +1,645 @@
+"""다구간 여정 조합. 이미 쌓인 가격 관측으로 최저가 동선을 만든다.
+
+이 모듈은 수집하지 않는다. ``price_obs_latest``와 ``fare_override_live``에 있는
+관측만 읽는다. 조합 규칙(:func:`search`)은 순수함수로 두고 DB 읽기
+(:func:`load_fares`)와 분리해서, 규칙은 네트워크도 DB도 없이 검증한다.
+
+규칙은 두 개가 전부다.
+
+1. **다음 구간은 앞 구간보다 먼저 출발할 수 없다.** 지금 가진 축은 날짜뿐이므로
+   (편명·출발/도착 시각은 아직 수집하지 않는다) ``다음 구간 출발일 >= 앞 구간
+   출발일``로 본다. 체류일 하한/상한은 질의로 조절한다.
+2. **한 여정은 한 항공사로만 만든다.** 아직 편도(``OW``) 관측이 없어서 구간
+   가격이 전부 왕복 달력의 방향별 구성가격(``RT_OUT``/``RT_IN``)이고, 그 값은
+   같은 항공사 왕복 세트 안에서만 유효하다. 편도를 수집하면 이 제약을 푼다.
+
+그래서 총액은 **추정**이다. 실제 결제가는 ``availability``로 다시 확인해야 하며,
+구간마다 근거 ``obs_id``를 달아 원본까지 되짚을 수 있게 한다.
+
+정렬은 총액 오름차순이 기본이고, 같은 총액이면 이른 출발일이 앞이다. 총액
+1위만 찾는 게 아니라 상위 N개를 순서대로 내야 하므로, 남은 구간의 최소 합
+(``best``)을 미리 구해 그 값을 하한으로 쓰는 최선 우선 탐색으로 뽑는다. 하한이
+정확한 최소 합이므로 힙에서 꺼낸 순서가 곧 총액 순서다.
+"""
+
+from __future__ import annotations
+
+import heapq
+import sqlite3
+from bisect import bisect_left, bisect_right
+from dataclasses import dataclass
+from datetime import date, timedelta
+
+#: 질의 기본값. 수집이 한국 POS/KRW뿐이라 기본값도 거기에 맞춘다.
+DEFAULT_CURRENCY = "KRW"
+DEFAULT_POINT_OF_SALE = "KOR"
+
+#: 후보로 받을 가격 종류. ``availability``가 실제 조회가, ``calendar``가 달력
+#: 표시가, ``manual``이 뉴스레터 수동 입력(``fare_override``)이다.
+PRICE_KINDS = ("availability", "calendar", "manual")
+#: 같은 날짜·구간에 여러 종류가 있을 때 금액이 같으면 이 순서로 고른다.
+#: 실제 조회가가 달력 표시가보다 믿을 만하다(실측: 달력 78,000 vs 조회 76,500).
+_KIND_RANK = {"availability": 0, "manual": 1, "calendar": 2}
+
+#: 결과 정렬 축. 총액 상위 ``limit``개를 뽑은 뒤 그 안에서 다시 정렬한다.
+SORTS = ("price", "depart_date", "duration")
+
+DEFAULT_LIMIT = 20
+MAX_LIMIT = 200
+
+_INF = float("inf")
+
+
+class QueryError(ValueError):
+    """여정 질의 자체가 성립하지 않는다. 데이터가 없는 것과 구분한다."""
+
+
+def _as_date(value: date | str, label: str) -> date:
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(value)
+    except (TypeError, ValueError) as exc:
+        raise QueryError(f"{label}: 날짜 형식이 아니다: {value!r}") from exc
+
+
+def _iata(value: str, label: str) -> str:
+    code = str(value).strip().upper()
+    if len(code) != 3 or not code.isascii() or not code.isalpha():
+        raise QueryError(f"{label}: 3자리 IATA 코드여야 한다: {value!r}")
+    return code
+
+
+# ---------------------------------------------------------------------------
+# 입력: 후보 간선 1개
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Fare:
+    """구간 1개에 붙는 가격 관측 1건. 조합의 후보 간선이다.
+
+    ``price_obs``/``fare_override`` 행을 조합에 필요한 만큼만 옮긴 값이다.
+    자연키 축(``carrier``/``origin``/``destination``/``travel_date``/
+    ``trip_type``/``point_of_sale``/``currency``/``price_kind``)을 그대로 들고
+    있어야 서로 다른 가격 계열이 한 후보로 뭉개지지 않는다.
+    """
+
+    carrier: str
+    origin: str
+    destination: str
+    travel_date: date
+    amount: int
+    currency: str = DEFAULT_CURRENCY
+    point_of_sale: str = DEFAULT_POINT_OF_SALE
+    trip_type: str = "RT_OUT"
+    price_kind: str = "calendar"
+    source: str = "collected"          # collected | manual
+    obs_id: int | None = None          # 근거 price_obs.obs_id
+    override_id: int | None = None     # 근거 fare_override.override_id
+    observed_at: str | None = None
+
+    def __post_init__(self) -> None:
+        if isinstance(self.amount, bool) or not isinstance(self.amount, int):
+            # amount는 통화 최소 단위 정수다. 실수로 합산하면 경로 합에서
+            # 76500.00000001 같은 값이 생겨 최저가 비교가 조용히 어긋난다.
+            raise QueryError(f"amount={self.amount!r}: 통화 최소 단위 정수만 받는다")
+        if self.amount <= 0:
+            raise QueryError(f"amount={self.amount}: 0과 음수는 후보가 아니다")
+        object.__setattr__(self, "travel_date", _as_date(self.travel_date, "travel_date"))
+
+
+# ---------------------------------------------------------------------------
+# 입력: 질의
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class LegQuery:
+    """구간 1개의 조건.
+
+    ``min_nights_before``/``max_nights_before``는 **앞 구간 출발일로부터의 일수**
+    다. 첫 구간에는 앞 구간이 없으므로 무시한다. 0은 같은 날 이어 타는 것을
+    허용한다는 뜻이다(시각을 수집하지 않으므로 날짜까지만 본다).
+    """
+
+    origin: str
+    destination: str
+    date_from: date | None = None
+    date_to: date | None = None
+    min_nights_before: int = 0
+    max_nights_before: int | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "origin", _iata(self.origin, "origin"))
+        object.__setattr__(self, "destination", _iata(self.destination, "destination"))
+        if self.origin == self.destination:
+            raise QueryError(f"{self.origin}->{self.destination}: 출발지와 도착지가 같다")
+        for name in ("date_from", "date_to"):
+            value = getattr(self, name)
+            if value is not None:
+                object.__setattr__(self, name, _as_date(value, name))
+        if self.date_from and self.date_to and self.date_from > self.date_to:
+            raise QueryError(
+                f"{self.origin}->{self.destination}: date_from이 date_to보다 늦다"
+            )
+        if self.min_nights_before < 0:
+            raise QueryError("min_nights_before는 0 이상이어야 한다")
+        if self.max_nights_before is not None:
+            if self.max_nights_before < self.min_nights_before:
+                raise QueryError("max_nights_before가 min_nights_before보다 작다")
+
+    @property
+    def label(self) -> str:
+        return f"{self.origin}->{self.destination}"
+
+
+@dataclass(frozen=True)
+class JourneyQuery:
+    """조합할 여정 1개의 조건.
+
+    ``legs``는 타는 순서대로다. 앞 구간의 도착지가 다음 구간의 출발지여야 한다
+    (경유 순서를 지어내지 않는다 — 순서를 정하는 건 사람이다).
+    """
+
+    legs: tuple[LegQuery, ...]
+    carriers: frozenset[str] | None = None
+    currency: str = DEFAULT_CURRENCY
+    point_of_sale: str = DEFAULT_POINT_OF_SALE
+    price_kinds: tuple[str, ...] = PRICE_KINDS
+    max_total: int | None = None
+    sort: str = "price"
+    limit: int = DEFAULT_LIMIT
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "legs", tuple(self.legs))
+        if not self.legs:
+            raise QueryError("구간이 없다")
+        for before, after in zip(self.legs, self.legs[1:]):
+            if before.destination != after.origin:
+                raise QueryError(
+                    f"구간이 이어지지 않는다: {before.label} 다음에 {after.label}"
+                )
+        if self.carriers is not None:
+            codes = frozenset(str(c).strip().upper() for c in self.carriers)
+            if not codes:
+                raise QueryError("carriers가 빈 집합이다")
+            object.__setattr__(self, "carriers", codes)
+        if len(self.currency) != 3:
+            raise QueryError(f"currency={self.currency!r} (3자리 통화코드)")
+        kinds = tuple(self.price_kinds)
+        unknown = [k for k in kinds if k not in PRICE_KINDS]
+        if not kinds or unknown:
+            raise QueryError(f"price_kinds={self.price_kinds!r} (허용: {PRICE_KINDS})")
+        object.__setattr__(self, "price_kinds", kinds)
+        if self.max_total is not None and self.max_total <= 0:
+            raise QueryError("max_total은 양의 정수여야 한다")
+        if self.sort not in SORTS:
+            raise QueryError(f"sort={self.sort!r} (허용: {SORTS})")
+        if not 1 <= self.limit <= MAX_LIMIT:
+            raise QueryError(f"limit은 1..{MAX_LIMIT}이어야 한다")
+
+    @classmethod
+    def from_stops(cls, stops, *, date_from: date | str | None = None,
+                   date_to: date | str | None = None, min_nights: int = 0,
+                   max_nights: int | None = None, **kwargs) -> "JourneyQuery":
+        """``["ICN", "KIX", "ICN"]`` 같은 경유 순서로 질의를 만든다.
+
+        날짜 창과 체류일 제약은 모든 구간에 같이 적용한다. 구간마다 다른 창을
+        주려면 :class:`LegQuery`를 직접 만든다.
+        """
+        codes = [_iata(code, "stops") for code in stops]
+        if len(codes) < 2:
+            raise QueryError("stops에는 공항이 2개 이상 있어야 한다")
+        legs = tuple(
+            LegQuery(
+                origin=origin,
+                destination=destination,
+                date_from=date_from,
+                date_to=date_to,
+                min_nights_before=min_nights,
+                max_nights_before=max_nights,
+            )
+            for origin, destination in zip(codes, codes[1:])
+        )
+        return cls(legs=legs, **kwargs)
+
+    @property
+    def stops(self) -> tuple[str, ...]:
+        return (self.legs[0].origin,) + tuple(leg.destination for leg in self.legs)
+
+    @property
+    def is_round_trip(self) -> bool:
+        return len(self.legs) == 2 and self.stops[0] == self.stops[-1]
+
+    def directions(self) -> tuple[tuple[str, str], ...]:
+        """중복을 뺀 (출발, 도착) 방향. DB에서 읽을 범위를 정할 때 쓴다."""
+        seen: list[tuple[str, str]] = []
+        for leg in self.legs:
+            pair = (leg.origin, leg.destination)
+            if pair not in seen:
+                seen.append(pair)
+        return tuple(seen)
+
+    def date_bounds(self) -> tuple[date | None, date | None]:
+        """모든 구간 창을 덮는 하나의 날짜 범위. 한쪽이라도 열려 있으면 None."""
+        froms = [leg.date_from for leg in self.legs]
+        tos = [leg.date_to for leg in self.legs]
+        return (None if None in froms else min(froms),
+                None if None in tos else max(tos))
+
+
+# ---------------------------------------------------------------------------
+# 출력
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Journey:
+    """조합 결과 1개. 구간별 근거 :class:`Fare`를 그대로 들고 있다."""
+
+    carrier: str
+    fares: tuple[Fare, ...]
+
+    @property
+    def total_amount(self) -> int:
+        return sum(fare.amount for fare in self.fares)
+
+    @property
+    def currency(self) -> str:
+        return self.fares[0].currency
+
+    @property
+    def dates(self) -> tuple[date, ...]:
+        return tuple(fare.travel_date for fare in self.fares)
+
+    @property
+    def depart_date(self) -> date:
+        return self.fares[0].travel_date
+
+    @property
+    def last_date(self) -> date:
+        return self.fares[-1].travel_date
+
+    @property
+    def duration_days(self) -> int:
+        """첫 구간 출발일부터 마지막 구간 출발일까지의 일수."""
+        return (self.last_date - self.depart_date).days
+
+    @property
+    def nights(self) -> tuple[int, ...]:
+        """경유지별 체류일. 구간 사이 날짜 차이다."""
+        return tuple((b - a).days for a, b in zip(self.dates, self.dates[1:]))
+
+    @property
+    def stops(self) -> tuple[str, ...]:
+        return (self.fares[0].origin,) + tuple(fare.destination for fare in self.fares)
+
+
+@dataclass(frozen=True)
+class CalendarDay:
+    """출발일별 최저 총액. 항공권 사이트의 "가격 달력"에 해당한다."""
+
+    depart_date: date
+    total_amount: int
+    carrier: str
+
+
+@dataclass(frozen=True)
+class JourneySearch:
+    """조합 결과 묶음."""
+
+    query: JourneyQuery
+    journeys: tuple[Journey, ...] = ()
+    #: 첫 구간 출발일별 최저 총액. 후보 날짜 전체를 덮는다(``limit`` 무관).
+    price_calendar: tuple[CalendarDay, ...] = ()
+    #: 항공사별 최저 여정 1개. 총액 오름차순.
+    cheapest_by_carrier: tuple[Journey, ...] = ()
+    #: 조합이 안 된 이유. 항공사·구간별로 사람이 읽을 문장이다.
+    unavailable: tuple[str, ...] = ()
+    #: 제약을 만족하는 조합의 총 개수. ``limit``으로 잘라도 이 수는 전체다.
+    n_combinations: int = 0
+    #: 후보가 하나라도 있던 항공사 수.
+    n_carriers: int = 0
+
+    @property
+    def cheapest(self) -> Journey | None:
+        return self.journeys[0] if self.journeys else None
+
+    @property
+    def currency(self) -> str:
+        return self.query.currency
+
+
+# ---------------------------------------------------------------------------
+# 조합
+# ---------------------------------------------------------------------------
+
+
+def _better(new: Fare, old: Fare) -> bool:
+    return (new.amount, _KIND_RANK[new.price_kind]) < (old.amount, _KIND_RANK[old.price_kind])
+
+
+def _candidates(fares, query: JourneyQuery) -> dict[str, list[dict[date, Fare]]]:
+    """항공사별로 ``구간 -> {출발일: 최저 후보}``를 만든다.
+
+    같은 (항공사, 구간, 날짜)에 여러 관측이 있으면 금액이 싼 것, 금액이 같으면
+    믿을 만한 종류(:data:`_KIND_RANK`)를 남긴다. 서로 다른 날짜나 다른 항공사를
+    한 후보로 합치지는 않는다.
+    """
+    n = len(query.legs)
+    slots: dict[str, list[dict[date, Fare]]] = {}
+    for fare in fares:
+        if fare.currency != query.currency or fare.point_of_sale != query.point_of_sale:
+            continue
+        if fare.price_kind not in query.price_kinds:
+            continue
+        if query.carriers is not None and fare.carrier not in query.carriers:
+            continue
+        for index, leg in enumerate(query.legs):
+            if fare.origin != leg.origin or fare.destination != leg.destination:
+                continue
+            if leg.date_from and fare.travel_date < leg.date_from:
+                continue
+            if leg.date_to and fare.travel_date > leg.date_to:
+                continue
+            by_date = slots.setdefault(fare.carrier, [{} for _ in range(n)])[index]
+            current = by_date.get(fare.travel_date)
+            if current is None or _better(fare, current):
+                by_date[fare.travel_date] = fare
+    return slots
+
+
+def _window(next_dates: list[date], depart: date, leg: LegQuery) -> tuple[int, int]:
+    """앞 구간이 ``depart``에 출발했을 때 다음 구간이 쓸 수 있는 날짜 구간.
+
+    ``[lo, hi)``는 ``next_dates``의 인덱스다. 여기가 "도착은 출발보다 빠를 수
+    없다"를 강제하는 단 한 곳이다.
+    """
+    lo = bisect_left(next_dates, depart + timedelta(days=leg.min_nights_before))
+    if leg.max_nights_before is None:
+        return lo, len(next_dates)
+    return lo, bisect_right(next_dates, depart + timedelta(days=leg.max_nights_before))
+
+
+def _suffix_min(values: list[float]) -> list[float]:
+    out = [_INF] * (len(values) + 1)
+    for i in range(len(values) - 1, -1, -1):
+        out[i] = min(values[i], out[i + 1])
+    return out
+
+
+def _solve(dates: list[list[date]], prices: list[list[int]],
+           legs: tuple[LegQuery, ...]) -> tuple[list[list[int | None]], list[list[int]]]:
+    """뒤에서부터 "이 구간을 이 날짜에 타면 남은 구간 합이 최소 얼마"를 채운다.
+
+    ``best[i][j]``는 구간 ``i``를 후보 ``j``에 타는 경우 구간 ``i..끝``의 최소
+    총액이다. 이을 수 없으면 None이다. ``counts[i][j]``는 그 아래로 가능한 조합
+    수다(결과를 잘라도 "총 몇 개"를 정확히 말할 수 있게).
+    """
+    last = len(dates) - 1
+    best: list[list[int | None]] = [[] for _ in dates]
+    counts: list[list[int]] = [[] for _ in dates]
+    best[last] = list(prices[last])
+    counts[last] = [1] * len(dates[last])
+
+    for i in range(last - 1, -1, -1):
+        next_dates = dates[i + 1]
+        next_best = [_INF if v is None else v for v in best[i + 1]]
+        suffix = _suffix_min(next_best)
+        prefix_counts = [0]
+        for value in counts[i + 1]:
+            prefix_counts.append(prefix_counts[-1] + value)
+        row_best: list[int | None] = []
+        row_counts: list[int] = []
+        for j, depart in enumerate(dates[i]):
+            lo, hi = _window(next_dates, depart, legs[i + 1])
+            if lo >= hi:
+                row_best.append(None)
+                row_counts.append(0)
+                continue
+            rest = suffix[lo] if hi == len(next_dates) else min(next_best[lo:hi])
+            row_best.append(None if rest == _INF else prices[i][j] + int(rest))
+            row_counts.append(prefix_counts[hi] - prefix_counts[lo])
+        best[i] = row_best
+        counts[i] = row_counts
+    return best, counts
+
+
+def _enumerate(carrier: str, dates: list[list[date]], fares: list[list[Fare]],
+               prices: list[list[int]], best: list[list[int | None]],
+               legs: tuple[LegQuery, ...], limit: int,
+               max_total: int | None) -> list[Journey]:
+    """총액 오름차순으로 상위 ``limit``개를 뽑는다.
+
+    힙의 우선순위는 "여기까지 고른 금액 + 남은 구간 최소 합"이다. 뒤쪽이 정확한
+    최소값이므로 이 값은 그 상태에서 완성 가능한 총액의 정확한 하한이고, 따라서
+    꺼낸 순서가 곧 총액 순서다. 같은 총액이면 날짜가 이른 쪽이 앞이다.
+    """
+    n = len(dates)
+    heap: list[tuple[int, tuple[date, ...], tuple[int, ...]]] = []
+    for j, day in enumerate(dates[0]):
+        bound = best[0][j]
+        if bound is not None:
+            heapq.heappush(heap, (bound, (day,), (j,)))
+
+    found: list[Journey] = []
+    while heap and len(found) < limit:
+        bound, chosen_dates, chosen = heapq.heappop(heap)
+        if max_total is not None and bound > max_total:
+            break                      # 하한이 이미 넘었다. 뒤는 더 비싸다.
+        index = len(chosen) - 1
+        if index == n - 1:
+            found.append(Journey(carrier, tuple(fares[i][chosen[i]] for i in range(n))))
+            continue
+        spent = sum(prices[i][chosen[i]] for i in range(index + 1))
+        lo, hi = _window(dates[index + 1], dates[index][chosen[index]], legs[index + 1])
+        for k in range(lo, hi):
+            rest = best[index + 1][k]
+            if rest is None:
+                continue
+            heapq.heappush(
+                heap,
+                (spent + rest, chosen_dates + (dates[index + 1][k],), chosen + (k,)),
+            )
+    return found
+
+
+def _sort_key(sort: str):
+    if sort == "depart_date":
+        return lambda j: (j.depart_date, j.total_amount, j.dates)
+    if sort == "duration":
+        return lambda j: (j.duration_days, j.total_amount, j.dates)
+    return lambda j: (j.total_amount, j.dates)
+
+
+def search(fares, query: JourneyQuery) -> JourneySearch:
+    """후보 :class:`Fare` 목록에서 여정을 조합한다. 순수함수다.
+
+    항공사별로 따로 푼다. 여정을 한 항공사로만 만드는 제약(모듈 docstring 2번)이
+    그대로 탐색 단위가 되므로, 섞인 결과가 나올 경로 자체가 없다.
+    """
+    slots = _candidates(fares, query)
+    unavailable: list[str] = []
+    per_carrier: list[list[Journey]] = []
+    calendar: dict[date, tuple[int, str]] = {}
+    n_combinations = 0
+
+    for carrier in sorted(slots):
+        by_leg = slots[carrier]
+        missing = [
+            leg.label for leg, candidates in zip(query.legs, by_leg) if not candidates
+        ]
+        if missing:
+            unavailable.append(
+                f"{carrier}: 후보 가격이 없는 구간 {', '.join(missing)}"
+            )
+            continue
+
+        dates: list[list[date]] = []
+        fare_rows: list[list[Fare]] = []
+        prices: list[list[int]] = []
+        for candidates in by_leg:
+            ordered = sorted(candidates.items())
+            dates.append([day for day, _ in ordered])
+            fare_rows.append([fare for _, fare in ordered])
+            prices.append([fare.amount for _, fare in ordered])
+
+        best, counts = _solve(dates, prices, query.legs)
+        total = sum(counts[0])
+        if not total:
+            unavailable.append(
+                f"{carrier}: 날짜 제약(출발 순서·체류일)을 만족하는 조합이 없다"
+            )
+            continue
+        n_combinations += total
+
+        for j, day in enumerate(dates[0]):
+            bound = best[0][j]
+            if bound is None:
+                continue
+            if query.max_total is not None and bound > query.max_total:
+                continue
+            current = calendar.get(day)
+            if current is None or (bound, carrier) < current:
+                calendar[day] = (bound, carrier)
+
+        journeys = _enumerate(carrier, dates, fare_rows, prices, best, query.legs,
+                              query.limit, query.max_total)
+        if journeys:
+            per_carrier.append(journeys)
+        elif query.max_total is not None:
+            unavailable.append(f"{carrier}: max_total 이하인 조합이 없다")
+
+    # 항공사별 상위 limit개만 모아도 전체 상위 limit개는 그 안에 있다.
+    merged = sorted(
+        (journey for journeys in per_carrier for journey in journeys),
+        key=_sort_key("price"),
+    )[: query.limit]
+
+    return JourneySearch(
+        query=query,
+        journeys=tuple(sorted(merged, key=_sort_key(query.sort))),
+        price_calendar=tuple(
+            CalendarDay(day, total, carrier)
+            for day, (total, carrier) in sorted(calendar.items())
+        ),
+        cheapest_by_carrier=tuple(
+            sorted((journeys[0] for journeys in per_carrier), key=_sort_key("price"))
+        ),
+        unavailable=tuple(unavailable),
+        n_combinations=n_combinations,
+        n_carriers=len(slots),
+    )
+
+
+# ---------------------------------------------------------------------------
+# DB 읽기
+# ---------------------------------------------------------------------------
+
+_OBS_SQL = """
+SELECT obs_id, observed_at, carrier, origin, destination, travel_date,
+       trip_type, point_of_sale, currency, price_kind, amount
+FROM price_obs_latest
+WHERE amount IS NOT NULL
+  AND currency = ? AND point_of_sale = ?
+  AND price_kind IN ({kinds})
+  AND ({directions})
+  AND (? IS NULL OR travel_date >= ?)
+  AND (? IS NULL OR travel_date <= ?)
+"""
+
+_OVERRIDE_SQL = """
+SELECT override_id, created_at, carrier, origin, destination, travel_date,
+       trip_type, point_of_sale, currency, amount
+FROM fare_override_live
+WHERE amount IS NOT NULL
+  AND currency = ? AND point_of_sale = ?
+  AND ({directions})
+  AND (? IS NULL OR travel_date >= ?)
+  AND (? IS NULL OR travel_date <= ?)
+"""
+
+
+def load_fares(conn: sqlite3.Connection, query: JourneyQuery) -> list[Fare]:
+    """질의가 실제로 쓰는 방향·기간·통화만 읽는다.
+
+    ``price_obs``는 append-only라서 같은 자연키가 재파싱분까지 쌓인다. 그래서
+    ``price_obs_latest`` 뷰만 읽는다. 수동 입력은 살아 있는 것만 보는
+    ``fare_override_live``에서 온다.
+    """
+    directions = query.directions()
+    where = " OR ".join("(origin = ? AND destination = ?)" for _ in directions)
+    pairs = [code for direction in directions for code in direction]
+    start, end = query.date_bounds()
+    start = start.isoformat() if start else None
+    end = end.isoformat() if end else None
+
+    kinds = [k for k in query.price_kinds if k != "manual"]
+    rows: list[Fare] = []
+    if kinds:
+        sql = _OBS_SQL.format(
+            kinds=", ".join("?" for _ in kinds), directions=where,
+        )
+        params = [query.currency, query.point_of_sale, *kinds, *pairs,
+                  start, start, end, end]
+        for row in conn.execute(sql, params):
+            rows.append(Fare(
+                carrier=row["carrier"],
+                origin=row["origin"],
+                destination=row["destination"],
+                travel_date=row["travel_date"],
+                amount=row["amount"],
+                currency=row["currency"],
+                point_of_sale=row["point_of_sale"],
+                trip_type=row["trip_type"],
+                price_kind=row["price_kind"],
+                source="collected",
+                obs_id=row["obs_id"],
+                observed_at=row["observed_at"],
+            ))
+
+    if "manual" in query.price_kinds:
+        sql = _OVERRIDE_SQL.format(directions=where)
+        params = [query.currency, query.point_of_sale, *pairs, start, start, end, end]
+        for row in conn.execute(sql, params):
+            rows.append(Fare(
+                carrier=row["carrier"],
+                origin=row["origin"],
+                destination=row["destination"],
+                travel_date=row["travel_date"],
+                amount=row["amount"],
+                currency=row["currency"],
+                point_of_sale=row["point_of_sale"],
+                trip_type=row["trip_type"],
+                price_kind="manual",
+                source="manual",
+                override_id=row["override_id"],
+                observed_at=row["created_at"],
+            ))
+    return rows
+
+
+def search_db(conn: sqlite3.Connection, query: JourneyQuery) -> JourneySearch:
+    """DB에서 후보를 읽어 바로 조합한다."""
+    return search(load_fares(conn, query), query)
