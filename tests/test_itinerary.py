@@ -576,6 +576,92 @@ def test_reparsed_rows_do_not_duplicate_candidates(stored):
     assert len(after) == len(before)
 
 
+# ---------------------------------------------------------------------------
+# 경유지 중복선택: 구간 위치 하나에 후보 공항이 여러 개
+# ---------------------------------------------------------------------------
+
+
+def test_expand_stops_builds_cartesian_product_excluding_adjacent_duplicates():
+    paths = itinerary.expand_stops([["ICN"], ["KIX", "CJJ"], ["ICN"]])
+    assert paths == [("ICN", "KIX", "ICN"), ("ICN", "CJJ", "ICN")]
+
+
+def test_expand_stops_drops_combinations_where_adjacent_airports_match():
+    # 두 번째 위치가 KIX 하나뿐이라, 첫 위치가 KIX인 조합은 그 구간이 출발지와
+    # 도착지가 같아져 성립하지 않으므로 조용히 빠진다.
+    paths = itinerary.expand_stops([["ICN", "KIX"], ["KIX"]])
+    assert paths == [("ICN", "KIX")]
+
+
+def test_expand_stops_rejects_when_no_path_survives():
+    with pytest.raises(QueryError, match="출발지와 도착지가 같다"):
+        itinerary.expand_stops([["ICN"], ["ICN"]])
+
+
+def test_expand_stops_requires_two_or_more_positions():
+    with pytest.raises(QueryError, match="2개 이상"):
+        itinerary.expand_stops([["ICN"]])
+
+
+def test_expand_stops_normalizes_and_deduplicates_within_a_position():
+    paths = itinerary.expand_stops([[" icn ", "ICN"], ["kix"]])
+    assert paths == [("ICN", "KIX")]
+
+
+def test_merge_searches_combines_concrete_paths_by_price(fares):
+    # 출발/도착 둘 다 ICN 또는 CJJ를 허용한다. 인접 중복은 없으니 4개 구체 경로가
+    # 나오고, TW만 CJJ 구간이 있어 경로별로 후보 항공사가 달라진다.
+    paths = itinerary.expand_stops([["ICN", "CJJ"], ["KIX"], ["ICN", "CJJ"]])
+    assert len(paths) == 4
+    queries = [
+        JourneyQuery.from_stops(
+            path, date_from="2026-10-01", date_to="2026-10-31", limit=50
+        )
+        for path in paths
+    ]
+    results = [search(fares, query) for query in queries]
+    assert any(result.journeys for result in results)
+
+    merged = itinerary.merge_searches(results, sort="price", limit=10)
+
+    everyone = sorted(
+        (journey for result in results for journey in result.journeys),
+        key=lambda journey: (journey.total_amount, journey.dates),
+    )[:10]
+    assert [(j.carrier, j.total_amount, j.stops) for j in merged.journeys] == [
+        (j.carrier, j.total_amount, j.stops) for j in everyone
+    ]
+    assert merged.n_combinations == sum(result.n_combinations for result in results)
+    assert merged.carriers == frozenset().union(*(r.carriers for r in results))
+    assert merged.n_carriers == len(merged.carriers)
+    # LJ는 CJJ 구간이 없는 경로에서만 나타나지만, 병합 결과는 그 경로까지 본다.
+    assert "LJ" in merged.carriers
+
+
+def test_merge_searches_keeps_the_cheapest_per_carrier_across_paths(fares):
+    paths = itinerary.expand_stops([["ICN", "CJJ"], ["KIX"], ["ICN", "CJJ"]])
+    queries = [
+        JourneyQuery.from_stops(
+            path, date_from="2026-10-01", date_to="2026-10-31", limit=50
+        )
+        for path in paths
+    ]
+    results = [search(fares, query) for query in queries]
+    merged = itinerary.merge_searches(results, sort="price", limit=50)
+
+    for journey in merged.cheapest_by_carrier:
+        cheapest_seen = min(
+            (j.total_amount for r in results for j in r.journeys if j.carrier == journey.carrier),
+            default=None,
+        )
+        assert cheapest_seen == journey.total_amount
+
+
+def test_merge_searches_rejects_empty_input():
+    with pytest.raises(QueryError):
+        itinerary.merge_searches([], sort="price", limit=10)
+
+
 def test_window_helper_counts_days_not_rows(fares):
     """체류일 계산은 날짜 차이다. 달이 바뀌어도 같은 규칙이다."""
     query = JourneyQuery.from_stops(

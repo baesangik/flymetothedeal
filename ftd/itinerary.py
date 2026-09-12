@@ -20,6 +20,12 @@
 1위만 찾는 게 아니라 상위 N개를 순서대로 내야 하므로, 남은 구간의 최소 합
 (``best``)을 미리 구해 그 값을 하한으로 쓰는 최선 우선 탐색으로 뽑는다. 하한이
 정확한 최소 합이므로 힙에서 꺼낸 순서가 곧 총액 순서다.
+
+구간 위치 하나에 후보 공항이 여러 개일 수 있다(예: 두 번째 구간이 KIX 또는
+ITM 모두 괜찮음). :func:`expand_stops`가 그 조합을 실제로 이어지는 구체 경로
+(:class:`JourneyQuery`) 여러 개로 펼치고, 경로마다 :func:`search`를 따로 돈 뒤
+:func:`merge_searches`가 결과를 하나로 합친다. 경로가 다르면 관측도 다른
+구간(다른 origin/destination)이라 후보 자체가 섞이지 않는다.
 """
 
 from __future__ import annotations
@@ -249,6 +255,42 @@ class JourneyQuery:
                 None if None in tos else max(tos))
 
 
+def expand_stops(candidates) -> list[tuple[str, ...]]:
+    """구간별 후보 공항 목록을 실제로 이어질 수 있는 구체 경로들로 펼친다.
+
+    ``candidates``는 위치별 후보 코드 리스트다(예: ``[["ICN"], ["KIX", "ITM"],
+    ["ICN"]]`` — 두 번째 구간이 KIX 또는 ITM 둘 다 허용한다는 뜻). 같은 위치
+    안의 중복은 지우고, 인접한 두 위치가 같은 공항으로 뽑히는 조합은 그 구간의
+    출발지와 도착지가 같아 성립하지 않으므로 제외한다. 남는 경로가 하나도 없으면
+    (예: 위치가 전부 같은 공항 하나뿐인 경우) 예외로 막는다 — 조용히 빈 결과를
+    돌려주면 "후보가 없다"와 "조합이 아예 성립하지 않는다"가 섞인다.
+    """
+    positions: list[list[str]] = []
+    for index, group in enumerate(candidates):
+        codes = list(dict.fromkeys(_iata(code, f"stops[{index}]") for code in group))
+        if not codes:
+            raise QueryError(f"stops[{index}]: 후보 공항이 없다")
+        positions.append(codes)
+    if len(positions) < 2:
+        raise QueryError("stops에는 공항이 2개 이상 있어야 한다")
+
+    paths: list[tuple[str, ...]] = []
+
+    def build(prefix: tuple[str, ...], remaining: list[list[str]]) -> None:
+        if not remaining:
+            paths.append(prefix)
+            return
+        for code in remaining[0]:
+            if prefix and prefix[-1] == code:
+                continue
+            build(prefix + (code,), remaining[1:])
+
+    build((), positions)
+    if not paths:
+        raise QueryError("stops: 인접한 구간에서 출발지와 도착지가 같다")
+    return list(dict.fromkeys(paths))
+
+
 # ---------------------------------------------------------------------------
 # 출력
 # ---------------------------------------------------------------------------
@@ -321,6 +363,9 @@ class JourneySearch:
     n_combinations: int = 0
     #: 후보가 하나라도 있던 항공사 수.
     n_carriers: int = 0
+    #: 후보가 하나라도 있던 항공사 코드. :func:`merge_searches`가 여러 결과를
+    #: 합칠 때 ``n_carriers``를 다시 세는 근거로 쓴다.
+    carriers: frozenset[str] = frozenset()
 
     @property
     def cheapest(self) -> Journey | None:
@@ -550,6 +595,66 @@ def search(fares, query: JourneyQuery) -> JourneySearch:
         unavailable=tuple(unavailable),
         n_combinations=n_combinations,
         n_carriers=len(slots),
+        carriers=frozenset(slots),
+    )
+
+
+def merge_searches(results, *, sort: str, limit: int) -> JourneySearch:
+    """:func:`expand_stops`가 만든 구체 경로별 결과를 하나로 합친다.
+
+    각 경로는 별개의 :class:`JourneyQuery`로 :func:`search`를 따로 돈 결과다.
+    총액 상위 ``limit``개는 경로별 결과에서도 이미 상위 ``limit``개 안에 들어
+    있으므로(경로별 질의에도 같은 ``limit``을 썼다는 전제), 합쳐서 다시 자르면
+    전체 상위 ``limit``개가 정확히 나온다. 항공사별 최저와 날짜별 최저 달력도
+    같은 방식으로 경로 경계 없이 다시 합친다.
+    """
+    if not results:
+        raise QueryError("merge_searches: 합칠 결과가 없다")
+
+    price_key = _sort_key("price")
+    merged_journeys = sorted(
+        (journey for result in results for journey in result.journeys),
+        key=price_key,
+    )[:limit]
+
+    cheapest_by_carrier: dict[str, Journey] = {}
+    for result in results:
+        for journey in result.cheapest_by_carrier:
+            current = cheapest_by_carrier.get(journey.carrier)
+            if current is None or price_key(journey) < price_key(current):
+                cheapest_by_carrier[journey.carrier] = journey
+
+    calendar: dict[date, tuple[int, str]] = {}
+    for result in results:
+        for day in result.price_calendar:
+            current = calendar.get(day.depart_date)
+            if current is None or (day.total_amount, day.carrier) < current:
+                calendar[day.depart_date] = (day.total_amount, day.carrier)
+
+    unavailable: list[str] = []
+    seen: set[str] = set()
+    for result in results:
+        for line in result.unavailable:
+            if line not in seen:
+                seen.add(line)
+                unavailable.append(line)
+
+    carriers = frozenset(carrier for result in results for carrier in result.carriers)
+
+    return JourneySearch(
+        query=results[0].query,
+        journeys=tuple(sorted(merged_journeys, key=_sort_key(sort))),
+        price_calendar=tuple(
+            CalendarDay(day, total, carrier)
+            for day, (total, carrier) in sorted(calendar.items())
+        ),
+        cheapest_by_carrier=tuple(
+            sorted(cheapest_by_carrier.values(), key=price_key)
+        ),
+        unavailable=tuple(unavailable),
+        n_combinations=sum(result.n_combinations for result in results),
+        n_carriers=len(carriers),
+        carriers=carriers,
     )
 
 

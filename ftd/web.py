@@ -266,6 +266,31 @@ def _normalize_iata(value: str, field: str) -> str:
     return code
 
 
+def _normalize_iata_list(value: str, field: str) -> list[str]:
+    """쉼표로 여러 공항을 받는 필터(출발/도착 중복선택)를 검증하며 펼친다."""
+    codes = list(dict.fromkeys(_codes(value)))
+    if not codes:
+        raise HTTPException(status_code=422, detail=f"{field}을 하나 이상 선택하세요.")
+    return [_normalize_iata(code, field) for code in codes]
+
+
+def _stop_candidates(value: str) -> list[list[str]]:
+    """``ICN,KIX|ITM,ICN`` 같은 구간별 후보 문자열을 위치별 후보 리스트로 나눈다.
+
+    쉼표는 구간 순서를, 구간 안의 ``|``는 그 구간에서 허용할 후보 공항이
+    여럿(경유지 중복선택)임을 뜻한다.
+    """
+    groups: list[list[str]] = []
+    for token in value.split(","):
+        token = token.strip()
+        if not token:
+            continue
+        codes = [code.strip().upper() for code in token.split("|") if code.strip()]
+        if codes:
+            groups.append(codes)
+    return groups
+
+
 def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
     """테스트에서는 임시 DB를 주입하고, 실행 시에는 data/ftd.db를 읽는다."""
     app = FastAPI(
@@ -347,56 +372,79 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
 
     @app.get("/api/prices")
     async def prices(
-        origin: Annotated[str, Query(description="출발 공항 IATA 코드")],
-        destination: Annotated[str, Query(description="도착 공항 IATA 코드")],
+        origin: Annotated[
+            str, Query(description="출발 공항 IATA 코드. 쉼표로 여러 개를 줄 수 있다.")
+        ],
+        destination: Annotated[
+            str, Query(description="도착 공항 IATA 코드. 쉼표로 여러 개를 줄 수 있다.")
+        ],
         date_from: Annotated[date | None, Query(description="여행일 시작")] = None,
         date_to: Annotated[date | None, Query(description="여행일 끝")] = None,
         limit: Annotated[int, Query(ge=1, le=1000)] = 500,
     ) -> dict[str, Any]:
-        origin = _normalize_iata(origin, "origin")
-        destination = _normalize_iata(destination, "destination")
-        if origin == destination:
+        origins = _normalize_iata_list(origin, "origin")
+        destinations = _normalize_iata_list(destination, "destination")
+        pairs = list(dict.fromkeys(
+            (o, d) for o in origins for d in destinations if o != d
+        ))
+        if not pairs:
             raise HTTPException(status_code=422, detail="출발지와 도착지는 달라야 합니다.")
         if date_from and date_to and date_from > date_to:
             raise HTTPException(status_code=422, detail="시작일은 종료일보다 늦을 수 없습니다.")
 
+        all_codes = tuple(dict.fromkeys(origins + destinations))
         try:
             with closing(_readonly_connection(app.state.db_path)) as conn:
                 airport_rows = {
                     row["iata"]: row
                     for row in conn.execute(
-                        "SELECT * FROM airport WHERE iata IN (?, ?)",
-                        (origin, destination),
+                        "SELECT * FROM airport WHERE iata IN "
+                        f"({', '.join('?' for _ in all_codes)})",
+                        all_codes,
                     )
                 }
-                outbound = _segment(conn, origin, destination, date_from, date_to, limit)
-                inbound = _segment(conn, destination, origin, date_from, date_to, limit)
-                latest_observed_at = conn.execute(
-                    """
-                    SELECT max(observed_at) FROM price_obs_latest
-                    WHERE (origin = ? AND destination = ?)
-                       OR (origin = ? AND destination = ?)
-                    """,
-                    (origin, destination, destination, origin),
-                ).fetchone()[0]
+                routes = []
+                for o, d in pairs:
+                    outbound = _segment(conn, o, d, date_from, date_to, limit)
+                    inbound = _segment(conn, d, o, date_from, date_to, limit)
+                    latest_observed_at = conn.execute(
+                        """
+                        SELECT max(observed_at) FROM price_obs_latest
+                        WHERE (origin = ? AND destination = ?)
+                           OR (origin = ? AND destination = ?)
+                        """,
+                        (o, d, d, o),
+                    ).fetchone()[0]
+                    routes.append({
+                        "origin": _airport(airport_rows.get(o), o),
+                        "destination": _airport(airport_rows.get(d), d),
+                        "outbound": outbound,
+                        "return": inbound,
+                        "latest_observed_at": latest_observed_at,
+                    })
         except FileNotFoundError as exc:
             raise HTTPException(status_code=503, detail="가격 DB가 아직 없습니다.") from exc
         except sqlite3.Error as exc:
             raise HTTPException(status_code=503, detail=f"가격 DB를 읽을 수 없습니다: {exc}") from exc
 
+        def _sort_key(route: dict[str, Any]) -> tuple[int, int]:
+            amounts = [
+                a for a in (route["outbound"]["lowest_amount"], route["return"]["lowest_amount"])
+                if a is not None
+            ]
+            return (0 if amounts else 1, sum(amounts) if amounts else 0)
+
+        routes.sort(key=_sort_key)
+        observed = [route["latest_observed_at"] for route in routes if route["latest_observed_at"]]
+
         return {
-            "route": {
-                "origin": _airport(airport_rows.get(origin), origin),
-                "destination": _airport(airport_rows.get(destination), destination),
-            },
+            "routes": routes,
             "filters": {
                 "date_from": date_from.isoformat() if date_from else None,
                 "date_to": date_to.isoformat() if date_to else None,
                 "limit_per_direction": limit,
             },
-            "outbound": outbound,
-            "return": inbound,
-            "latest_observed_at": latest_observed_at,
+            "latest_observed_at": max(observed) if observed else None,
             "limitations": {
                 "flight_number": "현재 수집하지 않음",
                 "departure_time": "현재 수집하지 않음",
@@ -407,7 +455,14 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
     @app.get("/api/itinerary")
     async def journeys(
         stops: Annotated[
-            str, Query(description="경유 순서대로 쉼표로 구분한 IATA 코드. 예: ICN,KIX,ICN")
+            str,
+            Query(
+                description=(
+                    "경유 순서대로 쉼표로 구분한 IATA 코드. 한 구간에서 여러 후보 공항을 "
+                    "허용하려면(경유지 중복선택) 그 위치를 |로 구분한다. "
+                    "예: ICN,KIX|ITM,ICN"
+                )
+            ),
         ],
         date_from: Annotated[date | None, Query(description="여행일 시작")] = None,
         date_to: Annotated[date | None, Query(description="여행일 끝")] = None,
@@ -429,37 +484,44 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
 
         규칙은 두 개다. 다음 구간은 앞 구간보다 먼저 출발할 수 없고, 한 여정은
         한 항공사로만 만든다(편도 관측이 아직 없어 구간 가격이 왕복 구성가격이다).
+        구간 위치 하나에 후보 공항이 여러 개면(경유지 중복선택) 각 조합을 구체
+        경로로 펼쳐 따로 조합한 뒤 총액 기준으로 합친다.
         """
         selected = _codes(carriers)
         kinds = tuple(_codes(price_kinds) or ())
+        candidates = _stop_candidates(stops)
         try:
-            query = itinerary.JourneyQuery.from_stops(
-                _codes(stops),
-                date_from=date_from,
-                date_to=date_to,
-                min_nights=min_nights,
-                max_nights=max_nights,
-                carriers=frozenset(selected) if selected else None,
-                currency=currency.upper(),
-                point_of_sale=point_of_sale.upper(),
-                price_kinds=tuple(kind.lower() for kind in kinds) or itinerary.PRICE_KINDS,
-                max_total=max_total,
-                sort=sort,
-                limit=limit,
-            )
+            stop_paths = itinerary.expand_stops(candidates)
+            queries = [
+                itinerary.JourneyQuery.from_stops(
+                    path,
+                    date_from=date_from,
+                    date_to=date_to,
+                    min_nights=min_nights,
+                    max_nights=max_nights,
+                    carriers=frozenset(selected) if selected else None,
+                    currency=currency.upper(),
+                    point_of_sale=point_of_sale.upper(),
+                    price_kinds=tuple(kind.lower() for kind in kinds) or itinerary.PRICE_KINDS,
+                    max_total=max_total,
+                    sort=sort,
+                    limit=limit,
+                )
+                for path in stop_paths
+            ]
         except itinerary.QueryError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+        all_codes = tuple(dict.fromkeys(code for group in candidates for code in group))
         try:
             with closing(_readonly_connection(app.state.db_path)) as conn:
-                fares = itinerary.load_fares(conn, query)
-                codes = tuple(dict.fromkeys(query.stops))
+                fares_by_path = [itinerary.load_fares(conn, query) for query in queries]
                 airport_rows = {
                     row["iata"]: row
                     for row in conn.execute(
                         "SELECT * FROM airport WHERE iata IN "
-                        f"({', '.join('?' for _ in codes)})",
-                        codes,
+                        f"({', '.join('?' for _ in all_codes)})",
+                        all_codes,
                     )
                 }
         except FileNotFoundError as exc:
@@ -469,11 +531,22 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
                 status_code=503, detail=f"가격 DB를 읽을 수 없습니다: {exc}"
             ) from exc
 
-        result = itinerary.search(fares, query)
+        results = [
+            itinerary.search(path_fares, query)
+            for path_fares, query in zip(fares_by_path, queries)
+        ]
+        result = (
+            results[0] if len(results) == 1
+            else itinerary.merge_searches(results, sort=sort, limit=limit)
+        )
+        fares = [fare for group in fares_by_path for fare in group]
         observed = [fare.observed_at for fare in fares if fare.observed_at]
+        single = queries[0] if len(queries) == 1 else None
         return {
             "query": {
-                "stops": list(query.stops),
+                "stop_candidates": candidates,
+                "stop_combinations": [list(path) for path in stop_paths],
+                "stops": list(single.stops) if single else None,
                 "legs": [
                     {
                         "origin": leg.origin,
@@ -483,20 +556,19 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
                         "min_nights_before": leg.min_nights_before,
                         "max_nights_before": leg.max_nights_before,
                     }
-                    for leg in query.legs
-                ],
-                "carriers": sorted(query.carriers) if query.carriers else None,
-                "currency": query.currency,
-                "point_of_sale": query.point_of_sale,
-                "price_kinds": list(query.price_kinds),
-                "max_total": query.max_total,
-                "sort": query.sort,
-                "limit": query.limit,
-                "is_round_trip": query.is_round_trip,
+                    for leg in single.legs
+                ] if single else None,
+                "carriers": sorted(queries[0].carriers) if queries[0].carriers else None,
+                "currency": queries[0].currency,
+                "point_of_sale": queries[0].point_of_sale,
+                "price_kinds": list(queries[0].price_kinds),
+                "max_total": queries[0].max_total,
+                "sort": sort,
+                "limit": limit,
+                "is_round_trip": single.is_round_trip if single else None,
             },
             "airports": [
-                _airport(airport_rows.get(code), code)
-                for code in dict.fromkeys(query.stops)
+                _airport(airport_rows.get(code), code) for code in all_codes
             ],
             "journeys": [_journey(journey) for journey in result.journeys],
             "cheapest": _journey(result.cheapest) if result.cheapest else None,

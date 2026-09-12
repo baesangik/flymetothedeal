@@ -17,15 +17,15 @@
         <legend>노선과 여행일</legend>
 
         <p>
-          <label for="origin">출발 공항</label><br>
-          <select id="origin" required>
+          <label for="origin">출발 공항 (여러 개 선택 가능)</label><br>
+          <select id="origin" multiple size="6" required>
             <option value="">출발 공항 선택</option>
           </select>
         </p>
 
         <p>
-          <label for="destination">도착 공항</label><br>
-          <select id="destination" required disabled>
+          <label for="destination">도착 공항 (여러 개 선택 가능)</label><br>
+          <select id="destination" multiple size="6" required disabled>
             <option value="">출발 공항을 먼저 선택하세요</option>
           </select>
         </p>
@@ -43,7 +43,11 @@
         </p>
 
         <p><button id="search-button" type="submit" disabled>가격 확인</button></p>
-        <p>날짜를 비우면 저장된 전체 기간을 조회합니다. 출발 공항을 선택하면 실제 수집된 노선의 도착 공항만 표시합니다.</p>
+        <p>
+          날짜를 비우면 저장된 전체 기간을 조회합니다. 출발 공항을 선택하면 실제 수집된 노선의
+          도착 공항만 표시합니다. Ctrl(Mac은 Cmd)을 누른 채 클릭하면 여러 공항을 함께
+          선택할 수 있고, 선택한 출발·도착 공항의 모든 조합을 가격이 싼 순으로 보여줍니다.
+        </p>
       </fieldset>
     </form>
 
@@ -179,25 +183,30 @@
       return row.name ? `${row.name} (${row.iata})` : row.iata;
     }
 
-    function option(row, selected) {
-      return `<option value="${escapeHtml(row.iata)}"${row.iata === selected ? ' selected' : ''}>${escapeHtml(airportLabel(row))}</option>`;
+    function optionMulti(row, selectedSet) {
+      return `<option value="${escapeHtml(row.iata)}"${selectedSet.has(row.iata) ? ' selected' : ''}>${escapeHtml(airportLabel(row))}</option>`;
     }
 
-    function populateOrigins(selected = '') {
+    function selectedValues(select) {
+      return [...select.selectedOptions].map((opt) => opt.value).filter(Boolean);
+    }
+
+    function populateOrigins(selected = []) {
+      const selectedSet = new Set(selected);
       const codes = [...new Set(routes.map((route) => route.origin))].sort();
-      originInput.innerHTML = '<option value="">출발 공항 선택</option>'
-        + codes.map((code) => option(airport(code), selected)).join('');
+      originInput.innerHTML = codes.map((code) => optionMulti(airport(code), selectedSet)).join('');
     }
 
-    function populateDestinations(origin, selected = '') {
+    function populateDestinations(origins, selected = []) {
+      const selectedSet = new Set(selected);
       const codes = [...new Set(routes
-        .filter((route) => route.origin === origin)
+        .filter((route) => origins.includes(route.origin))
         .map((route) => route.destination))].sort();
       destinationInput.disabled = codes.length === 0;
       destinationInput.innerHTML = codes.length
-        ? '<option value="">도착 공항 선택</option>' + codes.map((code) => option(airport(code), selected)).join('')
+        ? codes.map((code) => optionMulti(airport(code), selectedSet)).join('')
         : '<option value="">가능한 도착 공항이 없습니다</option>';
-      button.disabled = !(origin && destinationInput.value);
+      button.disabled = !(origins.length && selectedValues(destinationInput).length);
     }
 
     function money(amount, currency) {
@@ -301,39 +310,61 @@
       box.hidden = false;
     }
 
+    function renderRoute(route, index) {
+      const from = route.origin;
+      const to = route.destination;
+      return `<section>
+        <h3>${index + 1}. ${escapeHtml(from.iata)} → ${escapeHtml(to.iata)}</h3>
+        <p>${escapeHtml(airportLabel(from))} 출발 · ${escapeHtml(airportLabel(to))} 도착</p>
+        <p>${route.latest_observed_at ? `최근 관측: ${escapeHtml(timeLabel(route.latest_observed_at))}` : '관측 기록 없음'}</p>
+        <dl>
+          <dt>가는 편 최저</dt><dd>${escapeHtml(money(route.outbound.lowest_amount, route.outbound.currency))}</dd>
+          <dt>오는 편 최저</dt><dd>${escapeHtml(money(route.return.lowest_amount, route.return.currency))}</dd>
+          <dt>가는 편 기록</dt><dd>${route.outbound.count.toLocaleString()}건</dd>
+          <dt>오는 편 기록</dt><dd>${route.return.count.toLocaleString()}건</dd>
+        </dl>
+        ${renderSegment(route.outbound, `가는 편 ${from.iata} → ${to.iata}`)}
+        ${renderSegment(route.return, `오는 편 ${to.iata} → ${from.iata}`)}
+      </section>`;
+    }
+
     function render(data) {
       $('#welcome').hidden = true;
       $('#error').hidden = true;
       $('#results').hidden = false;
-      const from = data.route.origin;
-      const to = data.route.destination;
-      $('#route-title').textContent = `${from.iata} → ${to.iata}`;
-      $('#route-description').textContent = `${airportLabel(from)} 출발 · ${airportLabel(to)} 도착`;
+      const routes = data.routes;
+      const originCodesSelected = [...new Set(routes.map((r) => r.origin.iata))];
+      const destinationCodesSelected = [...new Set(routes.map((r) => r.destination.iata))];
+      $('#route-title').textContent = routes.length === 1
+        ? `${routes[0].origin.iata} → ${routes[0].destination.iata}`
+        : `${originCodesSelected.join('/')} → ${destinationCodesSelected.join('/')} (노선 ${routes.length}개)`;
+      $('#route-description').textContent = routes.length === 1
+        ? `${airportLabel(routes[0].origin)} 출발 · ${airportLabel(routes[0].destination)} 도착`
+        : '선택한 출발·도착 공항의 모든 조합을 가격이 싼 순으로 보여줍니다.';
       $('#updated').textContent = data.latest_observed_at
         ? `최근 관측: ${timeLabel(data.latest_observed_at)}` : '관측 기록 없음';
-      $('#summary').innerHTML = `
-        <dt>가는 편 최저</dt><dd>${escapeHtml(money(data.outbound.lowest_amount, data.outbound.currency))}</dd>
-        <dt>오는 편 최저</dt><dd>${escapeHtml(money(data.return.lowest_amount, data.return.currency))}</dd>
-        <dt>가는 편 기록</dt><dd>${data.outbound.count.toLocaleString()}건</dd>
-        <dt>오는 편 기록</dt><dd>${data.return.count.toLocaleString()}건</dd>`;
-      $('#segments').innerHTML = [
-        renderSegment(data.outbound, `가는 편 ${from.iata} → ${to.iata}`),
-        renderSegment(data.return, `오는 편 ${to.iata} → ${from.iata}`)
-      ].join('<hr>');
+      $('#summary').innerHTML = `<dt>조회한 노선</dt><dd>${routes.length.toLocaleString()}개</dd>`;
+      $('#segments').innerHTML = routes.map(renderRoute).join('<hr>');
 
-      const params = new URLSearchParams({ origin: from.iata, destination: to.iata });
+      const params = new URLSearchParams({
+        origin: originCodesSelected.join(','), destination: destinationCodesSelected.join(',')
+      });
       if (dateFromInput.value) params.set('date_from', dateFromInput.value);
       if (dateToInput.value) params.set('date_to', dateToInput.value);
       history.replaceState(null, '', `?${params}`);
     }
 
     async function search() {
-      const origin = originInput.value;
-      const destination = destinationInput.value;
-      if (!origin || !destination) return showError('출발 공항과 도착 공항을 선택해 주세요.');
+      const origins = selectedValues(originInput);
+      const destinations = selectedValues(destinationInput);
+      if (!origins.length || !destinations.length) {
+        return showError('출발 공항과 도착 공항을 각각 하나 이상 선택해 주세요.');
+      }
       button.disabled = true;
       button.textContent = '조회 중…';
-      const params = new URLSearchParams({ origin, destination });
+      const params = new URLSearchParams({
+        origin: origins.join(','), destination: destinations.join(',')
+      });
       if (dateFromInput.value) params.set('date_from', dateFromInput.value);
       if (dateToInput.value) params.set('date_to', dateToInput.value);
       try {
@@ -344,22 +375,22 @@
       } catch (error) {
         showError(error.message);
       } finally {
-        button.disabled = !(originInput.value && destinationInput.value);
+        button.disabled = !(selectedValues(originInput).length && selectedValues(destinationInput).length);
         button.textContent = '가격 확인';
       }
     }
 
-    originInput.addEventListener('change', () => populateDestinations(originInput.value));
+    originInput.addEventListener('change', () => populateDestinations(selectedValues(originInput)));
     destinationInput.addEventListener('change', () => {
-      button.disabled = !(originInput.value && destinationInput.value);
+      button.disabled = !(selectedValues(originInput).length && selectedValues(destinationInput).length);
     });
     form.addEventListener('submit', (event) => {
       event.preventDefault();
       search();
     });
     $('#swap').addEventListener('click', () => {
-      const oldOrigin = originInput.value;
-      const oldDestination = destinationInput.value;
+      const oldOrigin = selectedValues(originInput);
+      const oldDestination = selectedValues(destinationInput);
       populateOrigins(oldDestination);
       populateDestinations(oldDestination, oldOrigin);
     });
@@ -378,27 +409,35 @@
       return [...new Set(routes.map((route) => route.origin))].sort();
     }
 
+    function availableForStop(index) {
+      if (index === 0) return originCodes();
+      const prior = stopCodes[index - 1];
+      return [...new Set(prior.flatMap(destinationsFrom))].sort();
+    }
+
     function renderStops() {
-      $('#stops').innerHTML = stopCodes.map((code, index) => {
-        const available = index === 0 ? originCodes() : destinationsFrom(stopCodes[index - 1]);
+      $('#stops').innerHTML = stopCodes.map((codes, index) => {
+        const available = availableForStop(index);
+        const selectedSet = new Set(codes);
         const label = index === 0 ? '출발' : (index === stopCodes.length - 1 ? '최종 도착' : `경유 ${index}`);
         const options = available.length
-          ? '<option value="">공항 선택</option>' + available.map((c) => option(airport(c), code)).join('')
+          ? available.map((c) => optionMulti(airport(c), selectedSet)).join('')
           : '<option value="">이어지는 노선이 없습니다</option>';
         return `<p>
-          <label for="stop-${index}">${escapeHtml(label)}</label><br>
-          <select id="stop-${index}" data-index="${index}"${available.length ? '' : ' disabled'}>${options}</select>
+          <label for="stop-${index}">${escapeHtml(label)} (여러 개 선택 가능)</label><br>
+          <select id="stop-${index}" data-index="${index}" multiple size="4"${available.length ? '' : ' disabled'}>${options}</select>
         </p>`;
       }).join('');
       $('#remove-stop').disabled = stopCodes.length <= 2;
-      journeyButton.disabled = stopCodes.some((code) => !code);
+      journeyButton.disabled = stopCodes.some((codes) => codes.length === 0);
     }
 
-    function setStop(index, value) {
-      stopCodes[index] = value;
+    function setStop(index, values) {
+      stopCodes[index] = values;
       // 앞 구간이 바뀌면 뒤 구간은 더 이상 이어지지 않을 수 있다. 조용히 남기지 않고 비운다.
       for (let i = index + 1; i < stopCodes.length; i += 1) {
-        if (!destinationsFrom(stopCodes[i - 1]).includes(stopCodes[i])) stopCodes[i] = '';
+        const available = availableForStop(i);
+        stopCodes[i] = stopCodes[i].filter((code) => available.includes(code));
       }
       renderStops();
     }
@@ -442,7 +481,9 @@
     function renderJourneys(data) {
       $('#journey-error').hidden = true;
       $('#journey-results').hidden = false;
-      $('#journey-title').textContent = data.query.stops.join(' → ');
+      $('#journey-title').textContent = data.query.stops
+        ? data.query.stops.join(' → ')
+        : data.query.stop_candidates.map((codes) => codes.join('/')).join(' → ');
       $('#journey-updated').textContent = data.latest_observed_at
         ? `조합에 쓰인 가장 최근 관측: ${timeLabel(data.latest_observed_at)}` : '관측 기록 없음';
       $('#journey-summary').innerHTML = `
@@ -487,9 +528,11 @@
     }
 
     async function searchJourney() {
-      if (stopCodes.some((code) => !code)) return showJourneyError('모든 구간의 공항을 선택해 주세요.');
+      if (stopCodes.some((codes) => codes.length === 0)) {
+        return showJourneyError('모든 구간의 공항을 하나 이상 선택해 주세요.');
+      }
       const params = new URLSearchParams({
-        stops: stopCodes.join(','),
+        stops: stopCodes.map((codes) => codes.join('|')).join(','),
         min_nights: $('#min-nights').value || '0',
         sort: $('#journey-sort').value,
         limit: $('#journey-limit').value || '20'
@@ -518,10 +561,10 @@
 
     $('#stops').addEventListener('change', (event) => {
       const index = Number(event.target.dataset.index);
-      if (!Number.isNaN(index)) setStop(index, event.target.value);
+      if (!Number.isNaN(index)) setStop(index, selectedValues(event.target));
     });
     $('#add-stop').addEventListener('click', () => {
-      stopCodes.push('');
+      stopCodes.push([]);
       renderStops();
     });
     $('#remove-stop').addEventListener('click', () => {
@@ -548,18 +591,18 @@
         carriers = airportData.carriers || [];
         renderCarrierFilter();
         // 왕복(출발 → 도착 → 출발)을 기본으로 두고, 구간 추가로 다구간을 만든다.
-        stopCodes = ['', '', ''];
+        stopCodes = [[], [], []];
         renderStops();
         state.textContent = `${health.price_count.toLocaleString()}개 가격 준비됨`;
 
         const params = new URLSearchParams(location.search);
-        const selectedOrigin = (params.get('origin') || '').toUpperCase();
-        const selectedDestination = (params.get('destination') || '').toUpperCase();
+        const selectedOrigin = (params.get('origin') || '').split(',').map((c) => c.trim().toUpperCase()).filter(Boolean);
+        const selectedDestination = (params.get('destination') || '').split(',').map((c) => c.trim().toUpperCase()).filter(Boolean);
         populateOrigins(selectedOrigin);
         populateDestinations(selectedOrigin, selectedDestination);
         dateFromInput.value = params.get('date_from') || '';
         dateToInput.value = params.get('date_to') || '';
-        if (originInput.value && destinationInput.value) search();
+        if (selectedValues(originInput).length && selectedValues(destinationInput).length) search();
       } catch (error) {
         state.textContent = 'DB 연결 필요';
         showError(error.message);

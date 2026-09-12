@@ -123,22 +123,40 @@ def test_prices_returns_both_directions_and_capture_details(web_client):
     response = web_client.get("/api/prices", params={"origin": "icn", "destination": "kix"})
     assert response.status_code == 200
     payload = response.json()
+    assert len(payload["routes"]) == 1
+    route = payload["routes"][0]
 
-    assert payload["route"]["origin"] == {
+    assert route["origin"] == {
         "iata": "ICN", "name": "서울/인천", "country": "KR", "region": None, "tz": None,
     }
-    assert payload["outbound"]["count"] == 180
-    assert payload["outbound"]["lowest_amount"] == 78_000
-    assert payload["return"]["count"] == 180
-    assert payload["return"]["lowest_amount"] == 111_900
+    assert route["outbound"]["count"] == 180
+    assert route["outbound"]["lowest_amount"] == 78_000
+    assert route["return"]["count"] == 180
+    assert route["return"]["lowest_amount"] == 111_900
 
-    row = payload["outbound"]["observations"][0]
+    row = route["outbound"]["observations"][0]
     assert row["carrier"] == "LJ"
     assert row["carrier_name"] == "진에어"
     assert row["trip_type"] == "RT_OUT"
     assert row["capture"]["endpoint"] == "calendar_rt_out"
     assert row["capture"]["http_status"] == 200
     assert row["capture"]["body_sha256"]
+
+
+def test_prices_accepts_multiple_origins_and_destinations(web_client):
+    response = web_client.get(
+        "/api/prices", params={"origin": "ICN,KIX", "destination": "KIX,ICN"}
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    pairs = {(r["origin"]["iata"], r["destination"]["iata"]) for r in payload["routes"]}
+    # ICN->ICN, KIX->KIX는 출발지=도착지라 제외되고 나머지 조합만 남는다.
+    assert pairs == {("ICN", "KIX"), ("KIX", "ICN")}
+    # 결과는 (가는 편 최저 + 오는 편 최저) 오름차순이어야 한다.
+    totals = [
+        r["outbound"]["lowest_amount"] + r["return"]["lowest_amount"] for r in payload["routes"]
+    ]
+    assert totals == sorted(totals)
 
 
 def test_prices_date_filter_is_inclusive(web_client):
@@ -153,10 +171,9 @@ def test_prices_date_filter_is_inclusive(web_client):
     )
     assert response.status_code == 200
     payload = response.json()
-    assert [row["travel_date"] for row in payload["outbound"]["observations"]] == [
-        "2026-09-15"
-    ]
-    assert payload["outbound"]["observations"][0]["amount"] == 78_000
+    outbound = payload["routes"][0]["outbound"]
+    assert [row["travel_date"] for row in outbound["observations"]] == ["2026-09-15"]
+    assert outbound["observations"][0]["amount"] == 78_000
 
 
 @pytest.mark.parametrize(
@@ -228,6 +245,49 @@ def test_itinerary_combines_a_round_trip_cheapest_first(web_client):
     assert payload["latest_observed_at"] == "2026-09-09T00:00:00Z"
     assert "한 항공사로만" in payload["rules"]["same_carrier"]
     assert payload["rules"]["flight_number"] == "현재 수집하지 않음"
+
+
+def test_itinerary_accepts_multiple_candidates_per_stop(web_client):
+    """``|``로 구분한 경유지 중복선택은 구체 경로별로 조합한 뒤 하나로 합친다."""
+    single = web_client.get(
+        "/api/itinerary",
+        params={
+            "stops": "icn,kix,icn",
+            "date_from": "2026-10-01",
+            "date_to": "2026-10-31",
+            "min_nights": 3,
+            "max_nights": 7,
+            "limit": 5,
+        },
+    ).json()
+    multi = web_client.get(
+        "/api/itinerary",
+        params={
+            # NRT는 수집된 관측이 없어 그 경로는 조합되지 않는다.
+            "stops": "icn,kix|nrt,icn",
+            "date_from": "2026-10-01",
+            "date_to": "2026-10-31",
+            "min_nights": 3,
+            "max_nights": 7,
+            "limit": 5,
+        },
+    ).json()
+
+    assert multi["query"]["stop_candidates"] == [["ICN"], ["KIX", "NRT"], ["ICN"]]
+    assert sorted(multi["query"]["stop_combinations"]) == sorted(
+        [["ICN", "KIX", "ICN"], ["ICN", "NRT", "ICN"]]
+    )
+    # 후보 경로가 둘이라 단일 경로를 뜻하는 필드는 비운다.
+    assert multi["query"]["stops"] is None
+    assert multi["query"]["is_round_trip"] is None
+
+    # NRT 경로는 후보가 없으니 결과는 KIX 단일 경로와 같아야 한다.
+    assert [j["total_amount"] for j in multi["journeys"]] == [
+        j["total_amount"] for j in single["journeys"]
+    ]
+    assert multi["cheapest"]["total_amount"] == single["cheapest"]["total_amount"]
+    # NRT 경로는 후보가 아예 없어 조합 수에 아무것도 더하지 않는다.
+    assert multi["n_combinations"] == single["n_combinations"]
 
 
 def test_itinerary_reports_legs_without_collected_prices(web_client):
