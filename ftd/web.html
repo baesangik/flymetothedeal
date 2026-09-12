@@ -4,11 +4,88 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Fly me to the deal — 가격 조회</title>
+  <style>
+    :root {
+      --bg: #f6f7f9;
+      --card: #ffffff;
+      --line: #dfe3e8;
+      --text: #1c1f23;
+      --muted: #6b7280;
+      --pick: #f2496e;
+      --opt: #2f6fed;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 0 0 4rem;
+      background: var(--bg);
+      color: var(--text);
+      font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo",
+            "Noto Sans KR", "Malgun Gothic", sans-serif;
+    }
+    header, main, footer { max-width: 62rem; margin: 0 auto; padding: 0 1rem; }
+    header { padding-top: 1.5rem; }
+    h1 { font-size: 1.35rem; margin: 0 0 .25rem; }
+    h2 { font-size: 1.1rem; margin: 0 0 .5rem; }
+    h3 { font-size: 1rem; margin: 1rem 0 .4rem; }
+    h4 { font-size: .8rem; margin: 0 0 .4rem; color: var(--muted); font-weight: 600; }
+    p { margin: .4rem 0; }
+    small, .hint { color: var(--muted); font-size: .82rem; }
+    hr { display: none; }
+    section, fieldset, form > fieldset {
+      background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+      padding: 1rem; margin: 1rem 0;
+    }
+    fieldset fieldset { margin: .75rem 0; }
+    legend { font-weight: 700; padding: 0 .35rem; }
+    label { font-size: .85rem; color: var(--muted); }
+    input[type="date"], input[type="number"], select {
+      font: inherit; padding: .4rem .5rem; border: 1px solid var(--line);
+      border-radius: 8px; background: #fff; color: inherit;
+    }
+    button {
+      font: inherit; padding: .45rem .9rem; border: 1px solid var(--line);
+      border-radius: 999px; background: #fff; cursor: pointer;
+    }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    button[type="submit"] { background: var(--text); color: #fff; border-color: var(--text); }
+    .fields { display: flex; flex-wrap: wrap; gap: .75rem 1.25rem; align-items: flex-end; }
+    .fields > div { display: flex; flex-direction: column; gap: .25rem; }
+
+    /* 공항 선택: 고른 공항은 위 박스의 태그, 후보는 국가별 칩 */
+    .picker { margin: .5rem 0 1rem; }
+    .picker > .chipbox {
+      display: flex; flex-wrap: wrap; gap: .4rem; align-items: center;
+      min-height: 2.6rem; padding: .5rem; margin-bottom: .5rem;
+      border: 1px dashed var(--line); border-radius: 10px; background: #fbfbfc;
+    }
+    .picker > .options { display: flex; flex-direction: column; gap: .6rem; }
+    .pills { display: flex; flex-wrap: wrap; gap: .4rem; }
+    .pill {
+      border: 0; border-radius: 999px; color: #fff; cursor: pointer;
+      padding: .35rem .8rem; font-size: .88rem; line-height: 1.3;
+    }
+    .pill .mark { margin-left: .35rem; font-weight: 700; }
+    .pill.selected { background: var(--pick); }
+    .pill.option { background: var(--opt); }
+    .pill:hover { filter: brightness(1.08); }
+
+    table { border-collapse: collapse; width: 100%; font-size: .88rem; }
+    th, td { border-bottom: 1px solid var(--line); padding: .4rem .5rem; text-align: left; vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; white-space: nowrap; }
+    .scroll { overflow-x: auto; }
+    dl { display: grid; grid-template-columns: max-content 1fr; gap: .15rem .75rem; margin: .5rem 0; }
+    dt { color: var(--muted); font-size: .85rem; }
+    dd { margin: 0; font-size: .9rem; }
+    details summary { cursor: pointer; color: var(--muted); font-size: .85rem; }
+    #error, #journey-error { border-color: var(--pick); }
+    footer { color: var(--muted); font-size: .82rem; }
+  </style>
 </head>
 <body>
   <header>
     <h1>항공권 가격 조회</h1>
-    <p id="db-state">DB 확인 중</p>
+    <p id="db-state" class="hint">DB 확인 중</p>
   </header>
 
   <main>
@@ -16,54 +93,47 @@
       <fieldset>
         <legend>노선과 여행일</legend>
 
-        <p>
-          <label for="origin">출발 공항 (여러 개 선택 가능)</label><br>
-          <select id="origin" multiple size="6" required>
-            <option value="">출발 공항 선택</option>
-          </select>
-        </p>
+        <h3>출발 공항</h3>
+        <div class="picker" id="origin-picker">
+          <div class="chipbox" data-role="chips"></div>
+          <div class="options" data-role="options"></div>
+        </div>
 
-        <p>
-          <label for="destination">도착 공항 (여러 개 선택 가능)</label><br>
-          <select id="destination" multiple size="6" required disabled>
-            <option value="">출발 공항을 먼저 선택하세요</option>
-          </select>
-        </p>
+        <h3>도착 공항</h3>
+        <div class="picker" id="destination-picker">
+          <div class="chipbox" data-role="chips"></div>
+          <div class="options" data-role="options"></div>
+        </div>
 
-        <p><button id="swap" type="button">출발지와 도착지 바꾸기</button></p>
+        <div class="fields">
+          <div>
+            <label for="date-from">여행일 시작</label>
+            <input id="date-from" type="date">
+          </div>
+          <div>
+            <label for="date-to">여행일 끝</label>
+            <input id="date-to" type="date">
+          </div>
+          <div>
+            <button id="swap" type="button">출발지 ↔ 도착지</button>
+          </div>
+          <div>
+            <button id="search-button" type="submit" disabled>가격 확인</button>
+          </div>
+        </div>
 
-        <p>
-          <label for="date-from">여행일 시작</label><br>
-          <input id="date-from" type="date">
-        </p>
-
-        <p>
-          <label for="date-to">여행일 끝</label><br>
-          <input id="date-to" type="date">
-        </p>
-
-        <p><button id="search-button" type="submit" disabled>가격 확인</button></p>
-        <p>
-          날짜를 비우면 저장된 전체 기간을 조회합니다. 출발 공항을 선택하면 실제 수집된 노선의
-          도착 공항만 표시합니다. Ctrl(Mac은 Cmd)을 누른 채 클릭하면 여러 공항을 함께
-          선택할 수 있고, 선택한 출발·도착 공항의 모든 조합을 가격이 싼 순으로 보여줍니다.
+        <p class="hint">
+          칩을 누르면 위 박스에 태그로 올라가고, 태그를 다시 누르면 빠집니다. 날짜를 비우면
+          저장된 전체 기간을 조회합니다. 도착 공항은 선택한 출발 공항에서 실제로 수집된
+          노선만 보여주며, 선택한 조합 전체를 가격이 싼 순으로 표시합니다.
         </p>
       </fieldset>
     </form>
 
-    <hr>
-
-    <section>
-      <h2>현재 데이터 범위</h2>
-      <p>운임 달력에서 수집한 가격과 관측 시각을 표시합니다. 편명·실제 출발 시각·도착 시각은 아직 수집하지 않아 제공하지 않습니다.</p>
-    </section>
-
     <section id="welcome">
       <h2>가격을 확인할 노선을 선택하세요</h2>
-      <p>출발 공항을 누르면 선택 가능한 공항 목록이 열립니다.</p>
+      <p class="hint">운임 달력에서 수집한 가격과 관측 시각을 표시합니다. 편명·실제 출발 시각·도착 시각은 아직 수집하지 않아 제공하지 않습니다.</p>
     </section>
-
-    <hr>
 
     <form id="journey-form">
       <fieldset>
@@ -76,53 +146,51 @@
           <button id="remove-stop" type="button">마지막 구간 삭제</button>
         </p>
 
-        <p>
-          <label for="journey-date-from">출발일 시작</label><br>
-          <input id="journey-date-from" type="date">
-        </p>
-
-        <p>
-          <label for="journey-date-to">출발일 끝</label><br>
-          <input id="journey-date-to" type="date">
-        </p>
-
-        <p>
-          <label for="min-nights">구간 사이 최소 체류일</label><br>
-          <input id="min-nights" type="number" min="0" max="365" value="0">
-        </p>
-
-        <p>
-          <label for="max-nights">구간 사이 최대 체류일</label><br>
-          <input id="max-nights" type="number" min="0" max="365" placeholder="제한 없음">
-        </p>
-
-        <p>
-          <label for="max-total">총액 상한</label><br>
-          <input id="max-total" type="number" min="1" placeholder="제한 없음">
-        </p>
+        <div class="fields">
+          <div>
+            <label for="journey-date-from">출발일 시작</label>
+            <input id="journey-date-from" type="date">
+          </div>
+          <div>
+            <label for="journey-date-to">출발일 끝</label>
+            <input id="journey-date-to" type="date">
+          </div>
+          <div>
+            <label for="min-nights">구간 사이 최소 체류일</label>
+            <input id="min-nights" type="number" min="0" max="365" value="0">
+          </div>
+          <div>
+            <label for="max-nights">구간 사이 최대 체류일</label>
+            <input id="max-nights" type="number" min="0" max="365" placeholder="제한 없음">
+          </div>
+          <div>
+            <label for="max-total">총액 상한</label>
+            <input id="max-total" type="number" min="1" placeholder="제한 없음">
+          </div>
+          <div>
+            <label for="journey-sort">정렬</label>
+            <select id="journey-sort">
+              <option value="price">총액이 싼 순</option>
+              <option value="depart_date">출발일이 이른 순</option>
+              <option value="duration">전체 일정이 짧은 순</option>
+            </select>
+          </div>
+          <div>
+            <label for="journey-limit">결과 개수</label>
+            <input id="journey-limit" type="number" min="1" max="200" value="20">
+          </div>
+          <div>
+            <button id="journey-button" type="submit">여정 조합</button>
+          </div>
+        </div>
 
         <fieldset>
           <legend>항공사</legend>
           <div id="carrier-filter"></div>
-          <p>선택하지 않으면 모든 항공사를 각각 조합합니다.</p>
+          <p class="hint">선택하지 않으면 모든 항공사를 각각 조합합니다.</p>
         </fieldset>
 
-        <p>
-          <label for="journey-sort">정렬</label><br>
-          <select id="journey-sort">
-            <option value="price">총액이 싼 순</option>
-            <option value="depart_date">출발일이 이른 순</option>
-            <option value="duration">전체 일정이 짧은 순</option>
-          </select>
-        </p>
-
-        <p>
-          <label for="journey-limit">결과 개수</label><br>
-          <input id="journey-limit" type="number" min="1" max="200" value="20">
-        </p>
-
-        <p><button id="journey-button" type="submit">여정 조합</button></p>
-        <p>
+        <p class="hint">
           다음 구간은 앞 구간보다 먼저 출발할 수 없습니다. 편도 가격을 아직 수집하지
           않아 구간 가격이 왕복 달력의 방향별 구성가격이므로, 한 여정은 한 항공사로만
           조합합니다. 정렬은 총액 상위 결과 안에서 다시 정렬합니다.
@@ -134,12 +202,13 @@
 
     <section id="journey-results" aria-live="polite" hidden>
       <h2 id="journey-title"></h2>
-      <p id="journey-updated"></p>
+      <p id="journey-updated" class="hint"></p>
       <dl id="journey-summary"></dl>
-      <div id="journey-notes"></div>
       <div id="journey-list"></div>
       <div id="journey-carriers"></div>
       <div id="journey-calendar"></div>
+      <div id="journey-notes"></div>
+      <div id="journey-unavailable"></div>
     </section>
 
     <section id="error" role="alert" hidden></section>
@@ -147,13 +216,12 @@
     <section id="results" aria-live="polite" hidden>
       <h2 id="route-title"></h2>
       <p id="route-description"></p>
-      <p id="updated"></p>
+      <p id="updated" class="hint"></p>
       <dl id="summary"></dl>
       <div id="segments"></div>
     </section>
   </main>
 
-  <hr>
   <footer>
     <p>가격은 항공사 응답을 관측한 기록이며, 실제 결제 시점의 운임 및 좌석 상황과 다를 수 있습니다.</p>
   </footer>
@@ -161,13 +229,17 @@
   <script>
     const $ = (selector) => document.querySelector(selector);
     const form = $('#search-form');
-    const originInput = $('#origin');
-    const destinationInput = $('#destination');
     const dateFromInput = $('#date-from');
     const dateToInput = $('#date-to');
     const button = $('#search-button');
     let airports = [];
     let routes = [];
+    let originSelected = [];
+    let destinationSelected = [];
+
+    // 공항 국가 표시명. 응답에 없는 국가는 코드를 그대로 쓴다.
+    const COUNTRY_NAMES = { KR: '대한민국', JP: '일본' };
+    const COUNTRY_ORDER = ['KR', 'JP'];
 
     function escapeHtml(value) {
       return String(value ?? '')
@@ -176,37 +248,87 @@
     }
 
     function airport(code) {
-      return airports.find((row) => row.iata === code) || { iata: code, name: null };
+      return airports.find((row) => row.iata === code) || { iata: code, name: null, country: null };
     }
 
     function airportLabel(row) {
       return row.name ? `${row.name} (${row.iata})` : row.iata;
     }
 
-    function optionMulti(row, selectedSet) {
-      return `<option value="${escapeHtml(row.iata)}"${selectedSet.has(row.iata) ? ' selected' : ''}>${escapeHtml(airportLabel(row))}</option>`;
+    function countryLabel(code) {
+      return COUNTRY_NAMES[code] || code || '국가 미확인';
     }
 
-    function selectedValues(select) {
-      return [...select.selectedOptions].map((opt) => opt.value).filter(Boolean);
+    function countryRank(code) {
+      const index = COUNTRY_ORDER.indexOf(code || '');
+      return index === -1 ? COUNTRY_ORDER.length : index;
     }
 
-    function populateOrigins(selected = []) {
-      const selectedSet = new Set(selected);
-      const codes = [...new Set(routes.map((route) => route.origin))].sort();
-      originInput.innerHTML = codes.map((code) => optionMulti(airport(code), selectedSet)).join('');
+    // 공항 목록은 국가로 묶고, 국가 안에서는 공항 이름 순으로 둔다.
+    function groupByCountry(codes) {
+      const groups = new Map();
+      for (const code of codes) {
+        const row = airport(code);
+        const key = row.country || '';
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(row);
+      }
+      return [...groups.entries()]
+        .sort((a, b) => countryRank(a[0]) - countryRank(b[0]) || a[0].localeCompare(b[0]))
+        .map(([country, rows]) => [
+          country,
+          rows.sort((x, y) => (x.name || x.iata).localeCompare(y.name || y.iata, 'ko'))
+        ]);
     }
 
-    function populateDestinations(origins, selected = []) {
-      const selectedSet = new Set(selected);
-      const codes = [...new Set(routes
-        .filter((route) => origins.includes(route.origin))
-        .map((route) => route.destination))].sort();
-      destinationInput.disabled = codes.length === 0;
-      destinationInput.innerHTML = codes.length
-        ? codes.map((code) => optionMulti(airport(code), selectedSet)).join('')
-        : '<option value="">가능한 도착 공항이 없습니다</option>';
-      button.disabled = !(origins.length && selectedValues(destinationInput).length);
+    function pill(row, kind) {
+      const mark = kind === 'selected' ? '✕' : '+';
+      const title = kind === 'selected' ? '선택 해제' : '선택';
+      return `<button type="button" class="pill ${kind}" data-code="${escapeHtml(row.iata)}" title="${title}">`
+        + `${escapeHtml(airportLabel(row))}<span class="mark">${mark}</span></button>`;
+    }
+
+    function renderPicker(container, available, selected, emptyText) {
+      const availableSet = new Set(available);
+      const chosen = selected.filter((code) => availableSet.has(code));
+      container.querySelector('[data-role="chips"]').innerHTML = chosen.length
+        ? chosen.map((code) => pill(airport(code), 'selected')).join('')
+        : `<span class="hint">${escapeHtml(emptyText)}</span>`;
+      const rest = available.filter((code) => !chosen.includes(code));
+      container.querySelector('[data-role="options"]').innerHTML = rest.length
+        ? groupByCountry(rest).map(([country, rows]) => `<div class="group">
+            <h4>${escapeHtml(countryLabel(country))}</h4>
+            <div class="pills">${rows.map((row) => pill(row, 'option')).join('')}</div>
+          </div>`).join('')
+        : '';
+    }
+
+    function toggle(list, code) {
+      return list.includes(code) ? list.filter((item) => item !== code) : [...list, code];
+    }
+
+    function originCodes() {
+      return [...new Set(routes.map((route) => route.origin))];
+    }
+
+    function destinationsFrom(origin) {
+      return [...new Set(routes.filter((route) => route.origin === origin)
+        .map((route) => route.destination))];
+    }
+
+    function destinationCodesFor(origins) {
+      return [...new Set(origins.flatMap(destinationsFrom))];
+    }
+
+    function renderRouteForm() {
+      const origins = originCodes();
+      originSelected = originSelected.filter((code) => origins.includes(code));
+      const destinations = destinationCodesFor(originSelected);
+      destinationSelected = destinationSelected.filter((code) => destinations.includes(code));
+      renderPicker($('#origin-picker'), origins, originSelected, '출발 공항을 고르세요');
+      renderPicker($('#destination-picker'), destinations, destinationSelected,
+        originSelected.length ? '도착 공항을 고르세요' : '출발 공항을 먼저 고르세요');
+      button.disabled = !(originSelected.length && destinationSelected.length);
     }
 
     function money(amount, currency) {
@@ -291,15 +413,13 @@
     function renderSegment(segment, title) {
       const rows = sourceRows(segment);
       if (!rows.length) {
-        return `<section><h3>${escapeHtml(title)}</h3><p>이 방향·기간의 저장된 가격이 없습니다.</p></section>`;
+        return `<h3>${escapeHtml(title)}</h3><p class="hint">이 방향·기간의 저장된 가격이 없습니다.</p>`;
       }
-      return `<section>
-        <h3>${escapeHtml(title)} (${rows.length.toLocaleString()}건)</h3>
-        <table>
+      return `<h3>${escapeHtml(title)} (${rows.length.toLocaleString()}건)</h3>
+        <div class="scroll"><table>
           <thead><tr><th>여행일</th><th>항공사 / 종류</th><th>가격</th><th>관측 시각</th><th>근거</th></tr></thead>
           <tbody>${rows.map(renderRow).join('')}</tbody>
-        </table>
-      </section>`;
+        </table></div>`;
     }
 
     function showError(message) {
@@ -316,7 +436,7 @@
       return `<section>
         <h3>${index + 1}. ${escapeHtml(from.iata)} → ${escapeHtml(to.iata)}</h3>
         <p>${escapeHtml(airportLabel(from))} 출발 · ${escapeHtml(airportLabel(to))} 도착</p>
-        <p>${route.latest_observed_at ? `최근 관측: ${escapeHtml(timeLabel(route.latest_observed_at))}` : '관측 기록 없음'}</p>
+        <p class="hint">${route.latest_observed_at ? `최근 관측: ${escapeHtml(timeLabel(route.latest_observed_at))}` : '관측 기록 없음'}</p>
         <dl>
           <dt>가는 편 최저</dt><dd>${escapeHtml(money(route.outbound.lowest_amount, route.outbound.currency))}</dd>
           <dt>오는 편 최저</dt><dd>${escapeHtml(money(route.return.lowest_amount, route.return.currency))}</dd>
@@ -332,19 +452,19 @@
       $('#welcome').hidden = true;
       $('#error').hidden = true;
       $('#results').hidden = false;
-      const routes = data.routes;
-      const originCodesSelected = [...new Set(routes.map((r) => r.origin.iata))];
-      const destinationCodesSelected = [...new Set(routes.map((r) => r.destination.iata))];
-      $('#route-title').textContent = routes.length === 1
-        ? `${routes[0].origin.iata} → ${routes[0].destination.iata}`
-        : `${originCodesSelected.join('/')} → ${destinationCodesSelected.join('/')} (노선 ${routes.length}개)`;
-      $('#route-description').textContent = routes.length === 1
-        ? `${airportLabel(routes[0].origin)} 출발 · ${airportLabel(routes[0].destination)} 도착`
+      const found = data.routes;
+      const originCodesSelected = [...new Set(found.map((r) => r.origin.iata))];
+      const destinationCodesSelected = [...new Set(found.map((r) => r.destination.iata))];
+      $('#route-title').textContent = found.length === 1
+        ? `${found[0].origin.iata} → ${found[0].destination.iata}`
+        : `${originCodesSelected.join('/')} → ${destinationCodesSelected.join('/')} (노선 ${found.length}개)`;
+      $('#route-description').textContent = found.length === 1
+        ? `${airportLabel(found[0].origin)} 출발 · ${airportLabel(found[0].destination)} 도착`
         : '선택한 출발·도착 공항의 모든 조합을 가격이 싼 순으로 보여줍니다.';
       $('#updated').textContent = data.latest_observed_at
         ? `최근 관측: ${timeLabel(data.latest_observed_at)}` : '관측 기록 없음';
-      $('#summary').innerHTML = `<dt>조회한 노선</dt><dd>${routes.length.toLocaleString()}개</dd>`;
-      $('#segments').innerHTML = routes.map(renderRoute).join('<hr>');
+      $('#summary').innerHTML = `<dt>조회한 노선</dt><dd>${found.length.toLocaleString()}개</dd>`;
+      $('#segments').innerHTML = found.map(renderRoute).join('');
 
       const params = new URLSearchParams({
         origin: originCodesSelected.join(','), destination: destinationCodesSelected.join(',')
@@ -355,15 +475,13 @@
     }
 
     async function search() {
-      const origins = selectedValues(originInput);
-      const destinations = selectedValues(destinationInput);
-      if (!origins.length || !destinations.length) {
+      if (!originSelected.length || !destinationSelected.length) {
         return showError('출발 공항과 도착 공항을 각각 하나 이상 선택해 주세요.');
       }
       button.disabled = true;
       button.textContent = '조회 중…';
       const params = new URLSearchParams({
-        origin: origins.join(','), destination: destinations.join(',')
+        origin: originSelected.join(','), destination: destinationSelected.join(',')
       });
       if (dateFromInput.value) params.set('date_from', dateFromInput.value);
       if (dateToInput.value) params.set('date_to', dateToInput.value);
@@ -375,24 +493,32 @@
       } catch (error) {
         showError(error.message);
       } finally {
-        button.disabled = !(selectedValues(originInput).length && selectedValues(destinationInput).length);
+        button.disabled = !(originSelected.length && destinationSelected.length);
         button.textContent = '가격 확인';
       }
     }
 
-    originInput.addEventListener('change', () => populateDestinations(selectedValues(originInput)));
-    destinationInput.addEventListener('change', () => {
-      button.disabled = !(selectedValues(originInput).length && selectedValues(destinationInput).length);
+    $('#origin-picker').addEventListener('click', (event) => {
+      const target = event.target.closest('.pill');
+      if (!target) return;
+      originSelected = toggle(originSelected, target.dataset.code);
+      renderRouteForm();
+    });
+    $('#destination-picker').addEventListener('click', (event) => {
+      const target = event.target.closest('.pill');
+      if (!target) return;
+      destinationSelected = toggle(destinationSelected, target.dataset.code);
+      renderRouteForm();
     });
     form.addEventListener('submit', (event) => {
       event.preventDefault();
       search();
     });
     $('#swap').addEventListener('click', () => {
-      const oldOrigin = selectedValues(originInput);
-      const oldDestination = selectedValues(destinationInput);
-      populateOrigins(oldDestination);
-      populateDestinations(oldDestination, oldOrigin);
+      const oldOrigin = originSelected;
+      originSelected = destinationSelected;
+      destinationSelected = oldOrigin;
+      renderRouteForm();
     });
 
     const journeyForm = $('#journey-form');
@@ -400,34 +526,27 @@
     let carriers = [];
     let stopCodes = [];
 
-    function destinationsFrom(origin) {
-      return [...new Set(routes.filter((route) => route.origin === origin)
-        .map((route) => route.destination))].sort();
-    }
-
-    function originCodes() {
-      return [...new Set(routes.map((route) => route.origin))].sort();
-    }
-
     function availableForStop(index) {
       if (index === 0) return originCodes();
-      const prior = stopCodes[index - 1];
-      return [...new Set(prior.flatMap(destinationsFrom))].sort();
+      return destinationCodesFor(stopCodes[index - 1]);
+    }
+
+    function stopLabel(index) {
+      if (index === 0) return '출발';
+      return index === stopCodes.length - 1 ? '최종 도착' : `경유 ${index}`;
     }
 
     function renderStops() {
-      $('#stops').innerHTML = stopCodes.map((codes, index) => {
+      $('#stops').innerHTML = stopCodes.map((_, index) => `<h3>${escapeHtml(stopLabel(index))}</h3>
+        <div class="picker" data-index="${index}">
+          <div class="chipbox" data-role="chips"></div>
+          <div class="options" data-role="options"></div>
+        </div>`).join('');
+      stopCodes.forEach((codes, index) => {
         const available = availableForStop(index);
-        const selectedSet = new Set(codes);
-        const label = index === 0 ? '출발' : (index === stopCodes.length - 1 ? '최종 도착' : `경유 ${index}`);
-        const options = available.length
-          ? available.map((c) => optionMulti(airport(c), selectedSet)).join('')
-          : '<option value="">이어지는 노선이 없습니다</option>';
-        return `<p>
-          <label for="stop-${index}">${escapeHtml(label)} (여러 개 선택 가능)</label><br>
-          <select id="stop-${index}" data-index="${index}" multiple size="4"${available.length ? '' : ' disabled'}>${options}</select>
-        </p>`;
-      }).join('');
+        renderPicker($(`.picker[data-index="${index}"]`), available, codes,
+          available.length ? '공항을 고르세요' : '이어지는 노선이 없습니다');
+      });
       $('#remove-stop').disabled = stopCodes.length <= 2;
       journeyButton.disabled = stopCodes.some((codes) => codes.length === 0);
     }
@@ -454,7 +573,7 @@
     }
 
     function renderJourneyLegs(journey) {
-      return `<table>
+      return `<div class="scroll"><table>
         <thead><tr><th>구간</th><th>출발일</th><th>가격</th><th>근거</th></tr></thead>
         <tbody>${journey.legs.map((leg) => `<tr>
           <td>${escapeHtml(leg.origin)} → ${escapeHtml(leg.destination)}</td>
@@ -464,7 +583,7 @@
             ${leg.source === 'manual' ? `수동 ${leg.override_id}` : `관측 ${leg.obs_id}`} /
             ${escapeHtml(timeLabel(leg.observed_at))}</small></td>
         </tr>`).join('')}</tbody>
-      </table>`;
+      </table></div>`;
     }
 
     function renderJourney(journey, index) {
@@ -491,32 +610,36 @@
         <dt>가능한 조합</dt><dd>${data.n_combinations.toLocaleString()}개</dd>
         <dt>후보가 있던 항공사</dt><dd>${data.n_carriers}개</dd>
         <dt>후보 가격</dt><dd>${data.n_fares.toLocaleString()}건</dd>`;
-      $('#journey-notes').innerHTML = [
-        `<p>${escapeHtml(data.rules.date_order)}</p>`,
-        `<p>${escapeHtml(data.rules.same_carrier)}</p>`,
-        `<p>${escapeHtml(data.rules.estimated)}</p>`,
-        data.unavailable.length
-          ? `<ul>${data.unavailable.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>` : ''
-      ].join('');
       $('#journey-list').innerHTML = data.journeys.length
-        ? `<h3>여정 ${data.journeys.length}개</h3>` + data.journeys.map(renderJourney).join('<hr>')
+        ? `<h3>여정 ${data.journeys.length}개</h3>` + data.journeys.map(renderJourney).join('')
         : '<p>조건을 만족하는 여정이 없습니다.</p>';
       $('#journey-carriers').innerHTML = data.cheapest_by_carrier.length
-        ? `<h3>항공사별 최저</h3><table>
+        ? `<h3>항공사별 최저</h3><div class="scroll"><table>
             <thead><tr><th>항공사</th><th>총액</th><th>출발일</th><th>전체 일정</th></tr></thead>
             <tbody>${data.cheapest_by_carrier.map((journey) => `<tr>
               <td>${escapeHtml(carrierLabel(journey))}</td>
               <td>${escapeHtml(money(journey.total_amount, journey.currency))}</td>
               <td>${escapeHtml(dayLabel(journey.depart_date))}</td>
-              <td>${journey.duration_days}일</td></tr>`).join('')}</tbody></table>`
+              <td>${journey.duration_days}일</td></tr>`).join('')}</tbody></table></div>`
         : '';
       $('#journey-calendar').innerHTML = data.price_calendar.length
-        ? `<h3>출발일별 최저 총액 (${data.price_calendar.length}일)</h3><table>
+        ? `<h3>출발일별 최저 총액 (${data.price_calendar.length}일)</h3><div class="scroll"><table>
             <thead><tr><th>첫 구간 출발일</th><th>최저 총액</th><th>항공사</th></tr></thead>
             <tbody>${data.price_calendar.map((day) => `<tr>
               <td>${escapeHtml(dayLabel(day.depart_date))}</td>
               <td>${escapeHtml(money(day.total_amount, data.query.currency))}</td>
-              <td>${escapeHtml(carrierLabel(day))}</td></tr>`).join('')}</tbody></table>`
+              <td>${escapeHtml(carrierLabel(day))}</td></tr>`).join('')}</tbody></table></div>`
+        : '';
+      $('#journey-notes').innerHTML = [
+        `<p class="hint">${escapeHtml(data.rules.date_order)}</p>`,
+        `<p class="hint">${escapeHtml(data.rules.same_carrier)}</p>`,
+        `<p class="hint">${escapeHtml(data.rules.estimated)}</p>`
+      ].join('');
+      // 후보 가격이 없던 구간 목록은 길게 이어지므로 결과 맨 아래에 접어 둔다.
+      $('#journey-unavailable').innerHTML = data.unavailable.length
+        ? `<details><summary>후보 가격이 없던 구간·항공사 ${data.unavailable.length}건 보기</summary>
+            <ul>${data.unavailable.map((line) => `<li><small>${escapeHtml(line)}</small></li>`).join('')}</ul>
+          </details>`
         : '';
     }
 
@@ -559,9 +682,12 @@
       }
     }
 
-    $('#stops').addEventListener('change', (event) => {
-      const index = Number(event.target.dataset.index);
-      if (!Number.isNaN(index)) setStop(index, selectedValues(event.target));
+    $('#stops').addEventListener('click', (event) => {
+      const target = event.target.closest('.pill');
+      if (!target) return;
+      const index = Number(target.closest('.picker').dataset.index);
+      if (Number.isNaN(index)) return;
+      setStop(index, toggle(stopCodes[index], target.dataset.code));
     });
     $('#add-stop').addEventListener('click', () => {
       stopCodes.push([]);
@@ -596,13 +722,14 @@
         state.textContent = `${health.price_count.toLocaleString()}개 가격 준비됨`;
 
         const params = new URLSearchParams(location.search);
-        const selectedOrigin = (params.get('origin') || '').split(',').map((c) => c.trim().toUpperCase()).filter(Boolean);
-        const selectedDestination = (params.get('destination') || '').split(',').map((c) => c.trim().toUpperCase()).filter(Boolean);
-        populateOrigins(selectedOrigin);
-        populateDestinations(selectedOrigin, selectedDestination);
+        originSelected = (params.get('origin') || '').split(',')
+          .map((code) => code.trim().toUpperCase()).filter(Boolean);
+        destinationSelected = (params.get('destination') || '').split(',')
+          .map((code) => code.trim().toUpperCase()).filter(Boolean);
+        renderRouteForm();
         dateFromInput.value = params.get('date_from') || '';
         dateToInput.value = params.get('date_to') || '';
-        if (selectedValues(originInput).length && selectedValues(destinationInput).length) search();
+        if (originSelected.length && destinationSelected.length) search();
       } catch (error) {
         state.textContent = 'DB 연결 필요';
         showError(error.message);

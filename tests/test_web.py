@@ -99,9 +99,13 @@ def test_index_has_search_interface(web_client):
     assert "출발 공항" in response.text
     assert "가격 확인" in response.text
     assert "편명·실제 출발 시각·도착 시각은 아직 수집하지 않아" in response.text
-    assert '<select id="origin"' in response.text
-    assert '<select id="destination"' in response.text
-    assert "<style" not in response.text
+    # 공항 선택은 국가별 칩 + 선택한 공항 태그 박스다(select multiple 아님).
+    assert '<div class="picker" id="origin-picker">' in response.text
+    assert '<div class="picker" id="destination-picker">' in response.text
+    assert 'data-role="chips"' in response.text
+    assert 'data-role="options"' in response.text
+    # 후보 공항 칩은 국가로 묶어서 정렬한다.
+    assert "groupByCountry" in response.text
 
 
 def test_airports_come_from_database(web_client):
