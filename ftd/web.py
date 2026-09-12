@@ -28,6 +28,14 @@ CARRIER_NAMES = {
     "ZE": "이스타항공",
 }
 
+# `airport` 테이블은 항공사 응답으로만 채운다(db.upsert_airports). 이스타항공의
+# 노선 API(departureRoute/arrivalRoute)는 stationCode만 주고 이름 필드가 없어서
+# TKS 같은 공항은 이름 없이 저장된다. 여기 표시용 보조 매핑은 DB나 수집 규칙을
+# 건드리지 않고 화면 표시에서만 빈 이름을 보완한다.
+AIRPORT_NAME_FALLBACK = {
+    "TKS": "도쿠시마",
+}
+
 
 def _readonly_connection(db_path: Path) -> sqlite3.Connection:
     """웹 조회가 수집 DB를 만들거나 수정하지 않도록 읽기 전용으로 연다."""
@@ -51,10 +59,16 @@ def _json_value(value: str | None) -> Any:
 
 def _airport(row: sqlite3.Row | None, fallback: str) -> dict[str, Any]:
     if row is None:
-        return {"iata": fallback, "name": None, "country": None, "region": None, "tz": None}
+        return {
+            "iata": fallback,
+            "name": AIRPORT_NAME_FALLBACK.get(fallback),
+            "country": None,
+            "region": None,
+            "tz": None,
+        }
     return {
         "iata": row["iata"],
-        "name": row["name"],
+        "name": row["name"] or AIRPORT_NAME_FALLBACK.get(row["iata"]),
         "country": row["country"],
         "region": row["region"],
         "tz": row["tz"],

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from pathlib import Path
 
 import httpx
@@ -11,7 +12,7 @@ import pytest
 from ftd import db
 from ftd.adapter import RawCapture
 from ftd.jinair_adapter import JinAirAdapter
-from ftd.web import CARRIER_NAMES, create_app
+from ftd.web import AIRPORT_NAME_FALLBACK, CARRIER_NAMES, _airport, create_app
 
 RAW = Path(__file__).parent / "fixtures" / "raw"
 OUT = RAW / "jinair_icnkix_rt_20260909.json"
@@ -40,6 +41,34 @@ def test_carrier_names_include_registered_adapters():
         "TW": "트리니티항공",
         "ZE": "이스타항공",
     }
+
+
+def test_airport_display_fallback_fills_missing_name():
+    """이스타항공 노선 API는 stationCode만 주고 이름이 없다(TKS 등). DB의
+    airport.name은 항공사 응답으로만 채우므로(AGENTS.md) NULL로 남고, 화면
+    표시에서만 AIRPORT_NAME_FALLBACK으로 보완한다."""
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    row = conn.execute(
+        "SELECT 'TKS' AS iata, NULL AS name, 'JP' AS country, "
+        "NULL AS region, NULL AS tz"
+    ).fetchone()
+
+    assert row["name"] is None
+    assert _airport(row, "TKS") == {
+        "iata": "TKS",
+        "name": AIRPORT_NAME_FALLBACK["TKS"],
+        "country": "JP",
+        "region": None,
+        "tz": None,
+    }
+    # 마스터에 이미 있는 이름은 보조 매핑으로 덮지 않는다.
+    named_row = conn.execute(
+        "SELECT 'KIX' AS iata, '오사카/간사이' AS name, 'JP' AS country, "
+        "NULL AS region, NULL AS tz"
+    ).fetchone()
+    assert _airport(named_row, "KIX")["name"] == "오사카/간사이"
+    conn.close()
 
 
 def _capture(path: Path, *, inbound: bool = False) -> RawCapture:
