@@ -269,6 +269,39 @@ def _journey(journey: itinerary.Journey) -> dict[str, Any]:
     }
 
 
+def _legend_journey(value: itinerary.LegendJourney) -> dict[str, Any]:
+    """가상 국내 이동과 근거가 있는 항공 구간을 한 동선으로 직렬화한다."""
+    fares = iter(value.air_journey.fares)
+    steps: list[dict[str, Any]] = []
+    for step in value.path.steps:
+        if step.mode == "flight":
+            steps.append({"mode": "flight", **_journey_leg(next(fares))})
+        else:
+            steps.append({
+                "mode": "ground",
+                "origin": step.origin,
+                "destination": step.destination,
+                "country": step.country,
+                "amount": None,
+                "duration_days": None,
+            })
+    return {
+        "carrier": value.carrier,
+        "carrier_name": CARRIER_NAMES.get(value.carrier),
+        "total_amount": value.total_amount,
+        "currency": value.currency,
+        "depart_date": value.depart_date.isoformat(),
+        "last_date": value.last_date.isoformat(),
+        "duration_days": value.duration_days,
+        "route": list(value.path.points),
+        "visits": list(value.path.visits),
+        "unique_visit_count": value.path.unique_visit_count,
+        "returns_to_first_visit": value.path.returns_to_first_visit,
+        "steps": steps,
+        "flight_legs": [_journey_leg(fare) for fare in value.air_journey.fares],
+    }
+
+
 def _codes(value: str | None) -> list[str]:
     return [part.strip().upper() for part in (value or "").split(",") if part.strip()]
 
@@ -286,6 +319,13 @@ def _normalize_iata_list(value: str, field: str) -> list[str]:
     if not codes:
         raise HTTPException(status_code=422, detail=f"{field}을 하나 이상 선택하세요.")
     return [_normalize_iata(code, field) for code in codes]
+
+
+def _normalize_optional_iata_list(value: str | None, field: str) -> list[str]:
+    return [
+        _normalize_iata(code, field)
+        for code in list(dict.fromkeys(_codes(value)))
+    ]
 
 
 def _stop_candidates(value: str) -> list[list[str]]:
@@ -617,6 +657,203 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
                 "flight_number": "현재 수집하지 않음",
                 "departure_time": "현재 수집하지 않음",
                 "arrival_time": "현재 수집하지 않음",
+            },
+        }
+
+    @app.get("/api/legend-itinerary")
+    async def legend_journeys(
+        origins: Annotated[str, Query(description="쉼표로 구분한 출발 공항")],
+        required: Annotated[str, Query(description="반드시 모두 방문할 공항")],
+        destinations: Annotated[str, Query(description="쉼표로 구분한 도착 공항")],
+        candidates: Annotated[
+            str | None, Query(description="부분집합과 순서를 모두 탐색할 추가 방문 후보")
+        ] = None,
+        max_visits: Annotated[
+            int,
+            Query(
+                ge=1,
+                le=itinerary.MAX_LEGEND_VISITS,
+                description="중복을 제외한 최대 방문지 수",
+            ),
+        ] = 4,
+        date_from: Annotated[date | None, Query(description="항공편 출발일 시작")] = None,
+        date_to: Annotated[date | None, Query(description="항공편 출발일 끝")] = None,
+        min_nights: Annotated[
+            int, Query(ge=0, le=365, description="항공 구간 사이 최소 일수")
+        ] = 0,
+        max_nights: Annotated[
+            int | None, Query(ge=0, le=365, description="항공 구간 사이 최대 일수")
+        ] = None,
+        carriers: Annotated[str | None, Query(description="쉼표로 구분한 항공사 코드")] = None,
+        price_kinds: Annotated[
+            str | None, Query(description=f"쉼표로 구분. 허용: {','.join(itinerary.PRICE_KINDS)}")
+        ] = None,
+        currency: Annotated[str, Query(min_length=3, max_length=3)] = itinerary.DEFAULT_CURRENCY,
+        point_of_sale: Annotated[str, Query()] = itinerary.DEFAULT_POINT_OF_SALE,
+        max_total: Annotated[int | None, Query(gt=0, description="항공 총액 상한")] = None,
+        sort: Annotated[str, Query(description=f"허용: {','.join(itinerary.SORTS)}")] = "price",
+        limit: Annotated[int, Query(ge=1, le=itinerary.MAX_LIMIT)] = itinerary.DEFAULT_LIMIT,
+    ) -> dict[str, Any]:
+        """필수 방문지와 후보지의 부분집합·순열을 모두 탐색한다.
+
+        첫 이동과 마지막 이동은 항상 항공편이다. 방문지 사이에서는 같은 국가면
+        아직 교통수단을 모르는 비용 0의 가상 국내 이동으로 잇고, 국가가 바뀌면
+        실제 항공 가격이 있어야 한다. 첫 방문지를 마지막에 한 번 더 방문하는
+        닫힌 동선 외의 중복 방문은 만들지 않는다.
+        """
+        origin_codes = _normalize_iata_list(origins, "origins")
+        required_codes = _normalize_iata_list(required, "required")
+        candidate_codes = _normalize_optional_iata_list(candidates, "candidates")
+        destination_codes = _normalize_iata_list(destinations, "destinations")
+        selected_carriers = _codes(carriers)
+        kinds = tuple(_codes(price_kinds) or ())
+        all_codes = tuple(dict.fromkeys(
+            origin_codes + required_codes + candidate_codes + destination_codes
+        ))
+
+        query_options = {
+            "date_from": date_from,
+            "date_to": date_to,
+            "min_nights": min_nights,
+            "max_nights": max_nights,
+            "carriers": frozenset(selected_carriers) if selected_carriers else None,
+            "currency": currency.upper(),
+            "point_of_sale": point_of_sale.upper(),
+            "price_kinds": tuple(kind.lower() for kind in kinds) or itinerary.PRICE_KINDS,
+            "max_total": max_total,
+            "sort": sort,
+            "limit": limit,
+        }
+
+        try:
+            with closing(_readonly_connection(app.state.db_path)) as conn:
+                airport_rows = {
+                    row["iata"]: row
+                    for row in conn.execute(
+                        "SELECT * FROM airport WHERE iata IN "
+                        f"({', '.join('?' for _ in all_codes)})",
+                        all_codes,
+                    )
+                }
+                unknown = [code for code in all_codes if code not in airport_rows]
+                if unknown:
+                    raise itinerary.QueryError(
+                        "공항 마스터에 없는 공항: " + ", ".join(unknown)
+                    )
+                country_map = {
+                    code: airport_rows[code]["country"] for code in all_codes
+                }
+                paths = itinerary.expand_legend_paths(
+                    origin_codes,
+                    required_codes,
+                    candidate_codes,
+                    destination_codes,
+                    country_map,
+                    max_visits=max_visits,
+                )
+                path_queries = [
+                    (path, itinerary.legend_flight_query(path, **query_options))
+                    for path in paths
+                ]
+
+                # 모든 동선의 실제 항공 방향을 한 번에 읽고 각 순열 탐색에 재사용한다.
+                unique_legs: dict[tuple[str, str], itinerary.LegQuery] = {}
+                for _, query in path_queries:
+                    for leg in query.legs:
+                        unique_legs.setdefault((leg.origin, leg.destination), leg)
+                first_query = path_queries[0][1]
+                fare_query = itinerary.JourneyQuery(
+                    legs=tuple(unique_legs.values()),
+                    carriers=first_query.carriers,
+                    currency=first_query.currency,
+                    point_of_sale=first_query.point_of_sale,
+                    price_kinds=first_query.price_kinds,
+                    max_total=first_query.max_total,
+                    sort=first_query.sort,
+                    limit=first_query.limit,
+                    _allow_ground_gaps=True,
+                )
+                fares = itinerary.load_fares(conn, fare_query)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=503, detail="가격 DB가 아직 없습니다.") from exc
+        except itinerary.QueryError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except sqlite3.Error as exc:
+            raise HTTPException(
+                status_code=503, detail=f"가격 DB를 읽을 수 없습니다: {exc}"
+            ) from exc
+
+        try:
+            result = itinerary.search_legend(
+                fares, path_queries, sort=sort, limit=limit
+            )
+        except itinerary.QueryError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        observed = [fare.observed_at for fare in fares if fare.observed_at]
+        unavailable = list(result.unavailable)
+        return {
+            "query": {
+                "origins": origin_codes,
+                "required_visits": required_codes,
+                "candidate_visits": [
+                    code for code in candidate_codes if code not in set(required_codes)
+                ],
+                "destinations": destination_codes,
+                "max_visits": max_visits,
+                "date_from": date_from.isoformat() if date_from else None,
+                "date_to": date_to.isoformat() if date_to else None,
+                "min_nights": min_nights,
+                "max_nights": max_nights,
+                "carriers": sorted(first_query.carriers) if first_query.carriers else None,
+                "currency": first_query.currency,
+                "point_of_sale": first_query.point_of_sale,
+                "price_kinds": list(first_query.price_kinds),
+                "max_total": max_total,
+                "sort": sort,
+                "limit": limit,
+            },
+            "airports": [_airport(airport_rows.get(code), code) for code in all_codes],
+            "journeys": [_legend_journey(value) for value in result.journeys],
+            "cheapest": _legend_journey(result.cheapest) if result.cheapest else None,
+            "cheapest_by_carrier": [
+                _legend_journey(value) for value in result.cheapest_by_carrier
+            ],
+            "price_calendar": [
+                {
+                    "depart_date": day.depart_date.isoformat(),
+                    "total_amount": day.total_amount,
+                    "carrier": day.carrier,
+                    "carrier_name": CARRIER_NAMES.get(day.carrier),
+                }
+                for day in result.price_calendar
+            ],
+            "n_path_patterns": result.n_path_patterns,
+            "n_combinations": result.n_combinations,
+            "n_carriers": result.n_carriers,
+            "n_fares": len(fares),
+            "n_unavailable": len(unavailable),
+            "unavailable": unavailable[:200],
+            "latest_observed_at": max(observed) if observed else None,
+            "rules": {
+                "required": "필수 방문지는 순서와 관계없이 모두 방문합니다.",
+                "candidates": "후보 방문지는 0개 이상 골라 가능한 순서를 모두 탐색합니다.",
+                "revisit": (
+                    "첫 방문지를 마지막에 한 번 더 방문하는 닫힌 동선만 중복을 허용합니다."
+                ),
+                "ground": (
+                    "같은 국가의 방문지 사이는 임시 가상 이동입니다. 비용과 이동 시간은 "
+                    "총액·일정에 포함하지 않습니다."
+                ),
+                "flight": (
+                    "출발 공항에서 첫 방문지, 마지막 방문지에서 도착 공항은 반드시 "
+                    "저장된 항공 가격으로 연결합니다. 국가가 바뀌는 중간 구간도 항공입니다."
+                ),
+                "same_carrier": (
+                    "편도 가격을 아직 수집하지 않아 모든 항공 구간은 한 항공사 안에서만 "
+                    "조합합니다."
+                ),
+                "estimated": "총액은 근거가 있는 항공 구간 가격만 더한 추정치입니다.",
             },
         }
 

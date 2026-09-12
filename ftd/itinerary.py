@@ -26,6 +26,11 @@ ITM 모두 괜찮음). :func:`expand_stops`가 그 조합을 실제로 이어지
 (:class:`JourneyQuery`) 여러 개로 펼치고, 경로마다 :func:`search`를 따로 돈 뒤
 :func:`merge_searches`가 결과를 하나로 합친다. 경로가 다르면 관측도 다른
 구간(다른 origin/destination)이라 후보 자체가 섞이지 않는다.
+
+레전드 동선은 필수 방문지와 후보 방문지의 부분집합·순열을 먼저 만든다. 첫
+방문지를 마지막에 한 번 더 두는 닫힌 동선만 중복을 허용하며, 같은 국가의
+방문지 사이는 가격과 시간이 없는 가상 국내 이동으로 잇는다. 첫·마지막 구간과
+국가가 바뀌는 구간만 위 항공 조합기에 넣는다.
 """
 
 from __future__ import annotations
@@ -35,6 +40,7 @@ import sqlite3
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from datetime import date, timedelta
+from itertools import combinations, permutations
 
 #: 질의 기본값. 수집이 한국 POS/KRW뿐이라 기본값도 거기에 맞춘다.
 DEFAULT_CURRENCY = "KRW"
@@ -52,6 +58,11 @@ SORTS = ("price", "depart_date", "duration")
 
 DEFAULT_LIMIT = 20
 MAX_LIMIT = 200
+
+# 방문 순열은 매우 빠르게 커진다. UI의 최대 방문지 수와 별개로 실제로 펼칠
+# 경로 수도 제한해, 실수로 수십만 개 질의 조합을 만드는 것을 막는다.
+MAX_LEGEND_VISITS = 8
+MAX_LEGEND_PATHS = 10_000
 
 _INF = float("inf")
 
@@ -176,13 +187,16 @@ class JourneyQuery:
     max_total: int | None = None
     sort: str = "price"
     limit: int = DEFAULT_LIMIT
+    # 레전드 동선에서는 같은 국가 안의 가상 이동이 두 항공 구간 사이를 잇는다.
+    # 일반 다구간 공개 질의는 항상 False이고, 레전드 조합기만 True로 만든다.
+    _allow_ground_gaps: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "legs", tuple(self.legs))
         if not self.legs:
             raise QueryError("구간이 없다")
         for before, after in zip(self.legs, self.legs[1:]):
-            if before.destination != after.origin:
+            if not self._allow_ground_gaps and before.destination != after.origin:
                 raise QueryError(
                     f"구간이 이어지지 않는다: {before.label} 다음에 {after.label}"
                 )
@@ -292,6 +306,184 @@ def expand_stops(candidates) -> list[tuple[str, ...]]:
 
 
 # ---------------------------------------------------------------------------
+# 레전드 동선: 필수 방문지 + 선택 방문지의 부분집합/순열
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class LegendStep:
+    """레전드 동선의 이동 한 구간. ``mode``은 ``flight`` 또는 ``ground``다."""
+
+    origin: str
+    destination: str
+    mode: str
+    country: str | None = None
+
+
+@dataclass(frozen=True)
+class LegendPath:
+    """가격을 붙이기 전의 구체적인 레전드 동선 하나."""
+
+    origin: str
+    visits: tuple[str, ...]
+    destination: str
+    countries: tuple[tuple[str, str], ...]
+
+    @property
+    def points(self) -> tuple[str, ...]:
+        return (self.origin, *self.visits, self.destination)
+
+    @property
+    def unique_visit_count(self) -> int:
+        return len(set(self.visits))
+
+    @property
+    def returns_to_first_visit(self) -> bool:
+        return len(self.visits) > 1 and self.visits[0] == self.visits[-1]
+
+    @property
+    def steps(self) -> tuple[LegendStep, ...]:
+        country = dict(self.countries)
+        last_index = len(self.points) - 2
+        out: list[LegendStep] = []
+        for index, (origin, destination) in enumerate(zip(self.points, self.points[1:])):
+            # 첫 구간과 마지막 구간은 같은 국가여도 반드시 항공이다. 방문지끼리는
+            # 같은 국가면 아직 교통수단을 모르므로 비용 0의 가상 국내 이동으로 둔다.
+            is_edge = index == 0 or index == last_index
+            same_country = country[origin] == country[destination]
+            mode = "flight" if is_edge or not same_country else "ground"
+            out.append(LegendStep(
+                origin=origin,
+                destination=destination,
+                mode=mode,
+                country=country[origin] if mode == "ground" else None,
+            ))
+        return tuple(out)
+
+    @property
+    def flight_directions(self) -> tuple[tuple[str, str], ...]:
+        return tuple(
+            (step.origin, step.destination)
+            for step in self.steps if step.mode == "flight"
+        )
+
+
+def expand_legend_paths(
+    origins,
+    required_visits,
+    candidate_visits,
+    destinations,
+    countries,
+    *,
+    max_visits: int,
+    max_paths: int = MAX_LEGEND_PATHS,
+) -> list[LegendPath]:
+    """레전드 동선의 방문 부분집합·순열과 출도착 조합을 펼친다.
+
+    필수 방문지는 항상 한 번 들어가고 후보지는 0개 이상 들어간다. 방문 순서는
+    모두 섞는다. 방문지 반복은 금지하되, 한붓그리기처럼 첫 방문지를 마지막에
+    한 번 더 두고 같은 관문으로 나가는 닫힌 변형만 허용한다.
+    """
+    groups = {
+        "origins": origins,
+        "required_visits": required_visits,
+        "candidate_visits": candidate_visits,
+        "destinations": destinations,
+    }
+    normalized: dict[str, list[str]] = {}
+    for label, values in groups.items():
+        normalized[label] = list(dict.fromkeys(_iata(value, label) for value in values))
+
+    if not normalized["origins"]:
+        raise QueryError("origins: 출발 공항이 없다")
+    if not normalized["required_visits"]:
+        raise QueryError("required_visits: 필수 방문지가 없다")
+    if not normalized["destinations"]:
+        raise QueryError("destinations: 도착 공항이 없다")
+    if not 1 <= max_visits <= MAX_LEGEND_VISITS:
+        raise QueryError(f"max_visits는 1..{MAX_LEGEND_VISITS}이어야 한다")
+
+    required = normalized["required_visits"]
+    # 양쪽에 있으면 필수 방문지가 우선이다.
+    candidates = [
+        code for code in normalized["candidate_visits"] if code not in set(required)
+    ]
+    if len(required) > max_visits:
+        raise QueryError("max_visits가 필수 방문지 수보다 작다")
+
+    all_codes = list(dict.fromkeys(
+        normalized["origins"] + required + candidates + normalized["destinations"]
+    ))
+    country_map = {str(code).upper(): value for code, value in dict(countries).items()}
+    missing = [code for code in all_codes if not country_map.get(code)]
+    if missing:
+        raise QueryError(
+            "국가 정보가 없는 공항은 가상 국내 이동을 판정할 수 없다: "
+            + ", ".join(missing)
+        )
+    country_pairs = tuple((code, country_map[code]) for code in all_codes)
+
+    paths: list[LegendPath] = []
+    seen: set[tuple[str, tuple[str, ...], str]] = set()
+
+    def add(origin: str, visits: tuple[str, ...], destination: str) -> None:
+        # 처음과 끝은 실제 비행이어야 하므로 같은 공항으로 나는 구간은 기각한다.
+        if origin == visits[0] or visits[-1] == destination:
+            return
+        key = (origin, visits, destination)
+        if key in seen:
+            return
+        seen.add(key)
+        paths.append(LegendPath(origin, visits, destination, country_pairs))
+        if len(paths) > max_paths:
+            raise QueryError(
+                f"레전드 동선이 {max_paths:,}개를 넘는다. 후보지나 최대 방문지 수를 줄여라"
+            )
+
+    optional_limit = min(len(candidates), max_visits - len(required))
+    for n_optional in range(optional_limit + 1):
+        for optional in combinations(candidates, n_optional):
+            selected = (*required, *optional)
+            for ordered in permutations(selected):
+                visit_variants = [ordered]
+                if len(ordered) > 1:
+                    # 첫 방문지만 마지막에 한 번 재방문한다. 그 밖의 중복은 만들지 않는다.
+                    visit_variants.append((*ordered, ordered[0]))
+                for visits in visit_variants:
+                    for origin in normalized["origins"]:
+                        for destination in normalized["destinations"]:
+                            add(origin, visits, destination)
+
+    if not paths:
+        raise QueryError("첫·마지막 항공 구간이 성립하는 레전드 동선이 없다")
+    return paths
+
+
+def legend_flight_query(
+    path: LegendPath,
+    *,
+    date_from: date | str | None = None,
+    date_to: date | str | None = None,
+    min_nights: int = 0,
+    max_nights: int | None = None,
+    **kwargs,
+) -> JourneyQuery:
+    """가상 국내 이동을 빼고 가격이 필요한 항공 구간만 질의로 만든다."""
+    legs = tuple(
+        LegQuery(
+            origin,
+            destination,
+            date_from=date_from,
+            date_to=date_to,
+            min_nights_before=min_nights,
+            max_nights_before=max_nights,
+        )
+        for origin, destination in path.flight_directions
+    )
+    return JourneyQuery(legs=legs, _allow_ground_gaps=True, **kwargs)
+
+
+# ---------------------------------------------------------------------------
 # 출력
 # ---------------------------------------------------------------------------
 
@@ -374,6 +566,61 @@ class JourneySearch:
     @property
     def currency(self) -> str:
         return self.query.currency
+
+
+@dataclass(frozen=True)
+class LegendJourney:
+    """가상 국내 이동이 섞인 레전드 동선에 실제 항공 운임을 붙인 결과."""
+
+    path: LegendPath
+    air_journey: Journey
+
+    @property
+    def carrier(self) -> str:
+        return self.air_journey.carrier
+
+    @property
+    def total_amount(self) -> int:
+        return self.air_journey.total_amount
+
+    @property
+    def currency(self) -> str:
+        return self.air_journey.currency
+
+    @property
+    def depart_date(self) -> date:
+        return self.air_journey.depart_date
+
+    @property
+    def last_date(self) -> date:
+        return self.air_journey.last_date
+
+    @property
+    def duration_days(self) -> int:
+        return self.air_journey.duration_days
+
+
+@dataclass(frozen=True)
+class LegendSearch:
+    """여러 방문 순열에서 나온 레전드 동선 결과 묶음."""
+
+    journeys: tuple[LegendJourney, ...]
+    price_calendar: tuple[CalendarDay, ...]
+    cheapest_by_carrier: tuple[LegendJourney, ...]
+    unavailable: tuple[str, ...]
+    n_combinations: int
+    n_carriers: int
+    n_path_patterns: int
+
+    @property
+    def cheapest(self) -> LegendJourney | None:
+        return min(
+            self.journeys,
+            key=lambda value: (
+                value.total_amount, value.air_journey.dates, value.path.points
+            ),
+            default=None,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -596,6 +843,109 @@ def search(fares, query: JourneyQuery) -> JourneySearch:
         n_combinations=n_combinations,
         n_carriers=len(slots),
         carriers=frozenset(slots),
+    )
+
+
+def search_legend(
+    fares,
+    path_queries,
+    *,
+    sort: str,
+    limit: int,
+) -> LegendSearch:
+    """``(LegendPath, JourneyQuery)``들을 각각 풀고 전체 상위 결과를 합친다."""
+    items = list(path_queries)
+    if not items:
+        raise QueryError("search_legend: 조합할 동선이 없다")
+    if sort not in SORTS:
+        raise QueryError(f"sort={sort!r} (허용: {SORTS})")
+    if not 1 <= limit <= MAX_LIMIT:
+        raise QueryError(f"limit은 1..{MAX_LIMIT}이어야 한다")
+
+    # 같은 국가 안에서 방문 순서만 달라지면 실제 항공 구간은 같을 수 있다.
+    # 동일한 항공 질의를 다시 풀지 않고 결과를 경로 표현에만 재사용한다.
+    cache: dict[JourneyQuery, JourneySearch] = {}
+    results: list[tuple[LegendPath, JourneySearch]] = []
+    for path, query in items:
+        result = cache.get(query)
+        if result is None:
+            result = search(fares, query)
+            cache[query] = result
+        results.append((path, result))
+
+    def display_key(value: LegendJourney):
+        journey = value.air_journey
+        if sort == "depart_date":
+            return (journey.depart_date, journey.total_amount, journey.dates, value.path.points)
+        if sort == "duration":
+            return (journey.duration_days, journey.total_amount, journey.dates, value.path.points)
+        return (journey.total_amount, journey.dates, value.path.points)
+
+    price_key = lambda value: (
+        value.total_amount, value.air_journey.dates, value.path.points
+    )
+    # 각 경로 질의가 이미 limit개를 갖고 있으므로 전체 가격 상위 limit도 이
+    # 합집합에 있다. 기존 다구간 조회와 같이 그 상위 묶음 안에서 표시 정렬한다.
+    top_by_price = heapq.nsmallest(
+        limit,
+        (
+            LegendJourney(path, journey)
+            for path, result in results
+            for journey in result.journeys
+        ),
+        key=price_key,
+    )
+    merged = sorted(top_by_price, key=display_key)
+
+    by_carrier: dict[str, LegendJourney] = {}
+    for path, result in results:
+        for journey in result.cheapest_by_carrier:
+            value = LegendJourney(path, journey)
+            current = by_carrier.get(value.carrier)
+            if current is None or price_key(value) < price_key(current):
+                by_carrier[value.carrier] = value
+
+    calendar: dict[date, tuple[int, str]] = {}
+    for _, result in results:
+        for day in result.price_calendar:
+            current = calendar.get(day.depart_date)
+            candidate = (day.total_amount, day.carrier)
+            if current is None or candidate < current:
+                calendar[day.depart_date] = candidate
+
+    unavailable: list[str] = []
+    seen_unavailable: set[str] = set()
+    for path, result in results:
+        label = " → ".join(path.points)
+        if result.n_carriers == 0:
+            directions = ", ".join(
+                f"{origin}->{destination}"
+                for origin, destination in path.flight_directions
+            )
+            line = f"{label}: 후보 가격이 있는 항공사가 없다 ({directions})"
+            if line not in seen_unavailable:
+                seen_unavailable.add(line)
+                unavailable.append(line)
+        for reason in result.unavailable:
+            line = f"{label}: {reason}"
+            if line not in seen_unavailable:
+                seen_unavailable.add(line)
+                unavailable.append(line)
+
+    carriers = {
+        carrier for _, result in results for carrier in result.carriers
+    }
+    return LegendSearch(
+        journeys=tuple(merged),
+        price_calendar=tuple(
+            CalendarDay(day, total, carrier)
+            for day, (total, carrier) in sorted(calendar.items())
+        ),
+        cheapest_by_carrier=tuple(sorted(by_carrier.values(), key=price_key)),
+        unavailable=tuple(unavailable),
+        n_combinations=sum(result.n_combinations for _, result in results),
+        n_carriers=len(carriers),
+        n_path_patterns=len(items),
     )
 
 

@@ -674,3 +674,90 @@ def test_window_helper_counts_days_not_rows(fares):
     for journey in result.journeys:
         assert journey.nights == (7,)
         assert journey.dates[1] - journey.dates[0] == timedelta(days=7)
+
+
+# ---------------------------------------------------------------------------
+# 레전드 동선: 필수 방문 + 후보 부분집합/순열 + 같은 국가 가상 이동
+# ---------------------------------------------------------------------------
+
+
+def test_legend_paths_require_all_mandatory_visits_and_mix_every_order():
+    countries = {
+        "ICN": "KR", "PUS": "KR", "KIX": "JP", "ISG": "JP", "KMI": "JP",
+    }
+    paths = itinerary.expand_legend_paths(
+        ["ICN"], ["ISG"], ["KIX", "KMI"], ["PUS"], countries, max_visits=3,
+    )
+    visits = {path.visits for path in paths}
+
+    assert ("ISG",) in visits
+    assert ("KIX", "ISG") in visits
+    assert ("ISG", "KIX") in visits
+    assert ("KMI", "ISG", "KIX") in visits
+    assert ("KIX",) not in visits
+    assert all("ISG" in path.visits for path in paths)
+
+
+def test_legend_paths_allow_only_first_and_last_visit_to_repeat():
+    countries = {"ICN": "KR", "PUS": "KR", "KIX": "JP", "ISG": "JP"}
+    paths = itinerary.expand_legend_paths(
+        ["ICN"], ["ISG"], ["KIX"], ["PUS"], countries, max_visits=2,
+    )
+    closed = next(path for path in paths if path.visits == ("KIX", "ISG", "KIX"))
+
+    assert closed.returns_to_first_visit
+    assert closed.unique_visit_count == 2
+    assert [step.mode for step in closed.steps] == ["flight", "ground", "ground", "flight"]
+    for path in paths:
+        repeated = [code for code in set(path.visits) if path.visits.count(code) > 1]
+        assert not repeated or (
+            len(repeated) == 1
+            and repeated[0] == path.visits[0]
+            and path.visits[0] == path.visits[-1]
+        )
+
+
+def test_legend_cross_country_middle_step_requires_a_flight():
+    countries = {"ICN": "KR", "KIX": "JP", "CJJ": "KR", "PUS": "KR"}
+    path = next(
+        path for path in itinerary.expand_legend_paths(
+            ["ICN"], ["KIX", "CJJ"], [], ["PUS"], countries, max_visits=2,
+        )
+        if path.visits == ("KIX", "CJJ")
+    )
+
+    assert [(step.origin, step.destination, step.mode) for step in path.steps] == [
+        ("ICN", "KIX", "flight"),
+        ("KIX", "CJJ", "flight"),
+        ("CJJ", "PUS", "flight"),
+    ]
+
+
+def test_legend_query_keeps_disconnected_flight_legs_around_ground_travel():
+    countries = {"ICN": "KR", "PUS": "KR", "KIX": "JP", "ISG": "JP"}
+    path = next(
+        path for path in itinerary.expand_legend_paths(
+            ["ICN"], ["KIX", "ISG"], [], ["PUS"], countries, max_visits=2,
+        )
+        if path.visits == ("KIX", "ISG")
+    )
+    query = itinerary.legend_flight_query(path, min_nights=2, max_nights=8)
+
+    assert [(leg.origin, leg.destination) for leg in query.legs] == [
+        ("ICN", "KIX"), ("ISG", "PUS"),
+    ]
+    assert query.legs[1].min_nights_before == 2
+    assert query.legs[1].max_nights_before == 8
+
+
+def test_legend_paths_reject_too_small_limit_and_unknown_country():
+    countries = {"ICN": "KR", "KIX": "JP"}
+    with pytest.raises(QueryError, match="필수 방문지 수"):
+        itinerary.expand_legend_paths(
+            ["ICN"], ["KIX", "NRT"], [], ["ICN"],
+            {**countries, "NRT": "JP"}, max_visits=1,
+        )
+    with pytest.raises(QueryError, match="국가 정보"):
+        itinerary.expand_legend_paths(
+            ["ICN"], ["KIX"], [], ["ICN"], {"ICN": "KR"}, max_visits=1,
+        )

@@ -362,11 +362,56 @@ def test_itinerary_rejects_invalid_query(web_client, params, detail):
     assert detail in response.json()["detail"]
 
 
-def test_index_has_multi_city_interface(web_client):
+def test_legend_itinerary_combines_required_visit_with_real_fares(web_client):
+    response = web_client.get(
+        "/api/legend-itinerary",
+        params={
+            "origins": "ICN",
+            "required": "KIX",
+            "destinations": "ICN",
+            "date_from": "2026-10-01",
+            "date_to": "2026-10-31",
+            "min_nights": 3,
+            "max_nights": 7,
+            "max_visits": 1,
+            "limit": 5,
+        },
+    )
+    assert response.status_code == 200
+    payload = response.json()
+
+    assert payload["query"]["required_visits"] == ["KIX"]
+    assert payload["query"]["candidate_visits"] == []
+    assert payload["n_path_patterns"] == 1
+    assert payload["journeys"]
+    journey = payload["journeys"][0]
+    assert journey["route"] == ["ICN", "KIX", "ICN"]
+    assert journey["unique_visit_count"] == 1
+    assert journey["returns_to_first_visit"] is False
+    assert [step["mode"] for step in journey["steps"]] == ["flight", "flight"]
+    assert all(step["obs_id"] for step in journey["steps"])
+    assert journey["total_amount"] == sum(step["amount"] for step in journey["steps"])
+    assert "비용과 이동 시간" in payload["rules"]["ground"]
+
+
+def test_legend_itinerary_rejects_unknown_airport(web_client):
+    response = web_client.get(
+        "/api/legend-itinerary",
+        params={"origins": "ICN", "required": "NRT", "destinations": "ICN"},
+    )
+    assert response.status_code == 422
+    assert "공항 마스터에 없는 공항" in response.json()["detail"]
+
+
+def test_index_has_legend_itinerary_interface(web_client):
     text = web_client.get("/").text
-    assert "다구간 여정" in text
+    assert "레전드 동선" in text
     assert '<form id="journey-form">' in text
-    assert "구간 사이 최소 체류일" in text
+    assert "필수 방문지" in text
+    assert "추가 방문 후보" in text
+    assert "최대 방문지 수" in text
+    assert "항공 구간 사이 최소 일수" in text
+    assert "/api/legend-itinerary" in text
     assert "한 항공사로만" in text
 
 
