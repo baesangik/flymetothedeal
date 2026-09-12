@@ -394,6 +394,34 @@ def test_legend_itinerary_combines_required_visit_with_real_fares(web_client):
     assert "비용과 이동 시간" in payload["rules"]["ground"]
 
 
+def test_legend_itinerary_allows_candidates_without_required_visit(web_client):
+    response = web_client.get(
+        "/api/legend-itinerary",
+        params={
+            "origins": "ICN",
+            "candidates": "KIX",
+            "destinations": "ICN",
+            "date_from": "2026-10-01",
+            "date_to": "2026-10-31",
+            "limit": 1,
+        },
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["query"]["required_visits"] == []
+    assert payload["query"]["candidate_visits"] == ["KIX"]
+    assert payload["journeys"][0]["route"] == ["ICN", "KIX", "ICN"]
+
+
+def test_legend_itinerary_requires_at_least_one_visit_source(web_client):
+    response = web_client.get(
+        "/api/legend-itinerary",
+        params={"origins": "ICN", "destinations": "ICN"},
+    )
+    assert response.status_code == 422
+    assert "하나 이상" in response.json()["detail"]
+
+
 def test_legend_itinerary_rejects_unknown_airport(web_client):
     response = web_client.get(
         "/api/legend-itinerary",
@@ -408,6 +436,7 @@ def test_index_has_legend_itinerary_interface(web_client):
     assert "레전드 동선" in text
     assert '<form id="journey-form">' in text
     assert "필수 방문지" in text
+    assert "필수 방문지 없음" in text
     assert "추가 방문 후보" in text
     assert "최대 방문지 수" in text
     assert "항공 구간 사이 최소 일수" in text

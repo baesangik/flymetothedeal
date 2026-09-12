@@ -663,8 +663,10 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
     @app.get("/api/legend-itinerary")
     async def legend_journeys(
         origins: Annotated[str, Query(description="쉼표로 구분한 출발 공항")],
-        required: Annotated[str, Query(description="반드시 모두 방문할 공항")],
         destinations: Annotated[str, Query(description="쉼표로 구분한 도착 공항")],
+        required: Annotated[
+            str | None, Query(description="반드시 모두 방문할 공항. 비워도 됨")
+        ] = None,
         candidates: Annotated[
             str | None, Query(description="부분집합과 순서를 모두 탐색할 추가 방문 후보")
         ] = None,
@@ -702,7 +704,7 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
         닫힌 동선 외의 중복 방문은 만들지 않는다.
         """
         origin_codes = _normalize_iata_list(origins, "origins")
-        required_codes = _normalize_iata_list(required, "required")
+        required_codes = _normalize_optional_iata_list(required, "required")
         candidate_codes = _normalize_optional_iata_list(candidates, "candidates")
         destination_codes = _normalize_iata_list(destinations, "destinations")
         selected_carriers = _codes(carriers)

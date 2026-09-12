@@ -698,6 +698,20 @@ def test_legend_paths_require_all_mandatory_visits_and_mix_every_order():
     assert all("ISG" in path.visits for path in paths)
 
 
+def test_legend_paths_without_required_visit_choose_nonempty_candidate_subsets():
+    countries = {"ICN": "KR", "PUS": "KR", "KIX": "JP", "ISG": "JP"}
+    paths = itinerary.expand_legend_paths(
+        ["ICN"], [], ["KIX", "ISG"], ["PUS"], countries, max_visits=2,
+    )
+    visits = {path.visits for path in paths}
+
+    assert () not in visits
+    assert ("KIX",) in visits
+    assert ("ISG",) in visits
+    assert ("KIX", "ISG") in visits
+    assert ("ISG", "KIX") in visits
+
+
 def test_legend_paths_allow_only_first_and_last_visit_to_repeat():
     countries = {"ICN": "KR", "PUS": "KR", "KIX": "JP", "ISG": "JP"}
     paths = itinerary.expand_legend_paths(
@@ -760,4 +774,8 @@ def test_legend_paths_reject_too_small_limit_and_unknown_country():
     with pytest.raises(QueryError, match="국가 정보"):
         itinerary.expand_legend_paths(
             ["ICN"], ["KIX"], [], ["ICN"], {"ICN": "KR"}, max_visits=1,
+        )
+    with pytest.raises(QueryError, match="하나 이상"):
+        itinerary.expand_legend_paths(
+            ["ICN"], [], [], ["ICN"], {"ICN": "KR"}, max_visits=1,
         )

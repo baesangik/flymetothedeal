@@ -151,6 +151,7 @@
           <div class="chipbox" data-role="chips"></div>
           <select data-role="picker" aria-label="필수 방문지 추가"></select>
         </div>
+        <p class="hint">선택하지 않으면 필수 방문지 없음으로 조회합니다.</p>
 
         <h3>추가 방문 후보</h3>
         <div class="picker" id="candidate-picker">
@@ -575,13 +576,14 @@
       renderPicker($('#legend-origin-picker'), flightOrigins, legendOrigins,
         '출발 공항을 고르세요');
       renderPicker($('#required-picker'), all, requiredVisits,
-        '필수 방문지를 고르세요');
+        '필수 방문지 없음');
       renderPicker($('#candidate-picker'), all.filter((code) => !requiredVisits.includes(code)),
         candidateVisits, '추가 후보가 없어도 됩니다');
       renderPicker($('#legend-destination-picker'), flightDestinations, legendDestinations,
         '도착 공항을 고르세요');
       journeyButton.disabled = !(
-        legendOrigins.length && requiredVisits.length && legendDestinations.length
+        legendOrigins.length && (requiredVisits.length || candidateVisits.length)
+        && legendDestinations.length
       );
     }
 
@@ -691,8 +693,9 @@
     }
 
     async function searchJourney() {
-      if (!legendOrigins.length || !requiredVisits.length || !legendDestinations.length) {
-        return showJourneyError('출발 공항, 필수 방문지, 도착 공항을 하나 이상 선택해 주세요.');
+      if (!legendOrigins.length || !(requiredVisits.length || candidateVisits.length)
+          || !legendDestinations.length) {
+        return showJourneyError('출발 공항, 방문 후보, 도착 공항을 하나 이상 선택해 주세요.');
       }
       const params = new URLSearchParams({
         origins: legendOrigins.join(','),

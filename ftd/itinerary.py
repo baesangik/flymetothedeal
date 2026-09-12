@@ -396,8 +396,6 @@ def expand_legend_paths(
 
     if not normalized["origins"]:
         raise QueryError("origins: 출발 공항이 없다")
-    if not normalized["required_visits"]:
-        raise QueryError("required_visits: 필수 방문지가 없다")
     if not normalized["destinations"]:
         raise QueryError("destinations: 도착 공항이 없다")
     if not 1 <= max_visits <= MAX_LEGEND_VISITS:
@@ -408,6 +406,8 @@ def expand_legend_paths(
     candidates = [
         code for code in normalized["candidate_visits"] if code not in set(required)
     ]
+    if not required and not candidates:
+        raise QueryError("필수 방문지나 후보 방문지를 하나 이상 선택해야 한다")
     if len(required) > max_visits:
         raise QueryError("max_visits가 필수 방문지 수보다 작다")
 
@@ -441,7 +441,10 @@ def expand_legend_paths(
             )
 
     optional_limit = min(len(candidates), max_visits - len(required))
-    for n_optional in range(optional_limit + 1):
+    # 필수가 없으면 후보도 0개인 빈 여행은 제외한다. 필수가 있으면 후보를 하나도
+    # 고르지 않은 동선부터 정상 후보다.
+    min_optional = 0 if required else 1
+    for n_optional in range(min_optional, optional_limit + 1):
         for optional in combinations(candidates, n_optional):
             selected = (*required, *optional)
             for ordered in permutations(selected):
