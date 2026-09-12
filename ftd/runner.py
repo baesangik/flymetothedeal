@@ -23,6 +23,7 @@ from ftd import db
 from ftd.adapter import (
     AdapterError,
     CarrierAdapter,
+    NoFareError,
     NoServiceError,
     ParseError,
     RawCapture,
@@ -52,7 +53,8 @@ class RouteResult:
     capture_ids: list[str] = field(default_factory=list)
     n_rows: int = 0
     n_priced: int = 0
-    status: str = "OK"          # OK | NO_SERVICE | NO_BODY
+    n_no_fare_captures: int = 0
+    status: str = "OK"          # OK | NO_FARE | NO_SERVICE | NO_BODY
     error: str | None = None
 
 
@@ -117,13 +119,15 @@ def collect_route(conn: sqlite3.Connection, adapter: CarrierAdapter, run_id: str
     """노선 1개를 수집한다.
 
     ``ParseError``는 fail-closed로 그대로 올린다(raw는 이미 커밋돼 있다).
-    ``NoServiceError``만 죽이지 않는다 — 항공사가 미운항을 명시한 경우이고,
-    운항이 없는 노선은 실제로 있다. 이때만 ``route_snapshot``에
-    ``is_operating=0``으로 남긴다. 구조를 못 찾은 0건은 여기 오지 않는다
-    (어댑터가 ParseError로 던진다).
+    ``NoServiceError``는 항공사가 미운항을 명시한 경우에만
+    ``route_snapshot.is_operating=0``으로 남긴다. ``NoFareError``는 판매 가능한
+    운임이 없다는 것만 확실하고 운항 여부는 불명확한 경우다. raw만 보존하고
+    가격이나 노선 snapshot은 쓰지 않는다. 구조를 못 찾은 0건은 여기 오지 않는다
+    (어댑터가 ``ParseError``로 던진다).
     """
     res = RouteResult(Route(adapter.carrier, origin, destination), trip_type, pos)
     had_no_body = False
+    had_no_fare = False
     had_no_service = False
     had_rows = False
 
@@ -141,6 +145,13 @@ def collect_route(conn: sqlite3.Connection, adapter: CarrierAdapter, run_id: str
         # 2) 파싱. 순수함수 — 여기서 네트워크가 일어나면 안 된다.
         try:
             rows = adapter.parse(cap)
+        except NoFareError as e:
+            had_no_fare = True
+            res.n_no_fare_captures += 1
+            res.error = str(e)
+            log.info("%s %s->%s 판매 운임 없음(운항 여부 불명): %s",
+                     adapter.carrier, origin, destination, e)
+            continue
         except NoServiceError as e:
             had_no_service = True
             res.error = str(e)
@@ -171,6 +182,8 @@ def collect_route(conn: sqlite3.Connection, adapter: CarrierAdapter, run_id: str
         res.error = None
     elif had_no_service:
         res.status = "NO_SERVICE"
+    elif had_no_fare:
+        res.status = "NO_FARE"
 
     return res
 
@@ -218,15 +231,20 @@ def collect(conn: sqlite3.Connection, adapter: CarrierAdapter, routes=None,
             )
     run_id = db.new_id()
     summary = {"run_id": run_id, "routes": len(routes), "routes_from": routes_from,
-               "ok": 0, "no_service": 0,
-               "no_body": 0, "captures": 0, "rows": 0, "aborted": False}
+               "ok": 0, "no_fare": 0, "no_service": 0,
+               "no_body": 0, "no_fare_captures": 0,
+               "captures": 0, "rows": 0, "aborted": False}
 
     for i, route in enumerate(routes):
         res = collect_route(conn, adapter, run_id, route.origin, route.destination,
                             trip_type, pos)
         summary["captures"] += len(res.capture_ids)
         summary["rows"] += res.n_rows
-        summary[{"OK": "ok", "NO_SERVICE": "no_service", "NO_BODY": "no_body"}[res.status]] += 1
+        summary["no_fare_captures"] += res.n_no_fare_captures
+        summary[{
+            "OK": "ok", "NO_FARE": "no_fare",
+            "NO_SERVICE": "no_service", "NO_BODY": "no_body",
+        }[res.status]] += 1
 
         seen = i + 1
         ratio = summary["no_service"] / seen
@@ -250,12 +268,15 @@ def reparse(conn: sqlite3.Connection, adapter: CarrierAdapter, run_id: str | Non
     기존 행은 고치지 않는다(append-only). 같은 자연키가 새 parser_version으로
     한 번 더 쌓이고, 읽는 쪽은 ``price_obs_latest`` 뷰로 최신 것만 본다.
     """
-    stats = {"captures": 0, "rows": 0, "no_service": 0,
+    stats = {"captures": 0, "rows": 0, "no_fare": 0, "no_service": 0,
              "parser_version": adapter.parser_version}
     for cap in db.iter_captures(conn, carrier=adapter.carrier, run_id=run_id, endpoint=endpoint):
         stats["captures"] += 1
         try:
             rows = adapter.parse(cap)
+        except NoFareError:
+            stats["no_fare"] += 1
+            continue
         except NoServiceError:
             stats["no_service"] += 1
             continue

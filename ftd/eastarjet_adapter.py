@@ -39,6 +39,7 @@ from playwright.sync_api import (
 from ftd.adapter import (
     AdapterError,
     BotChallengeError,
+    NoFareError,
     NonIntegerAmountError,
     ParseError,
     PriceObs,
@@ -106,7 +107,7 @@ class EastarJetAdapter(ChromeAdapter):
     """이스타항공 한국 POS/KRW 한국발 일본 왕복 달력 수집기."""
 
     carrier = "ZE"
-    parser_version = "eastarjet-calendar-1"
+    parser_version = "eastarjet-calendar-2"
 
     label = "이스타항공"
     booking_url = BOOKING_URL
@@ -426,12 +427,13 @@ class EastarJetAdapter(ChromeAdapter):
         if not isinstance(values, list):
             raise ParseError("이스타항공 달력 data가 배열이 아니다")
         if not values:
-            # 이 API는 빈 배열만으로 "비운항"과 "운항하지만 이 기간에 표시할
-            # 최저가 없음"을 구분해 주지 않는다. 근거가 없으므로 fail-closed다.
-            raise ParseError(
+            # 공식 화면도 data=[]를 단순히 가격 없는 달력으로 표시한다. 이 API
+            # 하나로는 비운항과 매진을 가를 수 없으므로 어느 쪽도 추측하지 않는다.
+            # raw만 보존하고 가격/노선 관측은 쓰지 않도록 별도 신호를 올린다.
+            raise NoFareError(
                 f"{cap.req_origin}<->{cap.req_destination} "
                 f"{cap.req_date_from}..{cap.req_date_to}: data=[] "
-                "(미운항 판정 근거 없음)"
+                "(판매 가능한 운임 없음, 운항 여부 불명)"
             )
 
         expected = {

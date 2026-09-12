@@ -12,6 +12,7 @@ import pytest
 from ftd import runner
 from ftd.adapter import (
     CarrierAdapter,
+    NoFareError,
     NonIntegerAmountError,
     ParseError,
     RawCapture,
@@ -122,9 +123,9 @@ def test_real_response_keeps_dates_returned_after_requested_end():
     assert all(row.amount is not None for row in rows)
 
 
-def test_empty_low_fare_array_fails_closed_without_no_service_evidence():
+def test_empty_low_fare_array_has_no_fare_without_guessing_service():
     cap = replace(_capture(), body=b'{"data":[],"errors":null}')
-    with pytest.raises(ParseError, match="미운항 판정 근거 없음"):
+    with pytest.raises(NoFareError, match="판매 가능한 운임 없음"):
         EastarJetAdapter(profile_dir=None).parse(cap)
 
 
@@ -214,3 +215,26 @@ def test_runner_keeps_one_capture_and_snapshots_both_directions(conn):
         ("ICN", "KIX", 81, 77),
         ("KIX", "ICN", 81, 75),
     ]
+
+
+def test_runner_skips_empty_fare_window_but_keeps_its_raw(conn):
+    empty_tail = replace(
+        _capture(tail=True), body=b'{"data":[],"errors":null}'
+    )
+
+    class WithEmptyTail(_SavedRoundTrip):
+        def fetch(self, o, d, trip_type, pos):
+            return [_capture(), empty_tail]
+
+    summary = runner.collect(
+        conn, WithEmptyTail(profile_dir=None), trip_type="RT", spacing=0
+    )
+
+    assert summary["ok"] == 1
+    assert summary["no_fare"] == 0
+    assert summary["no_fare_captures"] == 1
+    assert summary["captures"] == 2
+    assert summary["rows"] == 162
+    assert conn.execute("SELECT count(*) FROM raw_capture").fetchone()[0] == 2
+    assert conn.execute("SELECT count(*) FROM price_obs").fetchone()[0] == 162
+    assert conn.execute("SELECT count(*) FROM route_snapshot").fetchone()[0] == 2

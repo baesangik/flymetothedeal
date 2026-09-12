@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from ftd.adapter import (
+    NoFareError,
     NonIntegerAmountError,
     NoServiceError,
     ParseError,
@@ -129,10 +130,15 @@ def test_missing_carrier_route_table_fails_closed(tmp_path):
         load_routes("7C", path)
 
 
-# --- 0건의 두 가지 뜻 ---------------------------------------------------------
+# --- 0건의 세 가지 뜻 ---------------------------------------------------------
 
 
 def test_no_service_is_not_a_parse_error_subclass():
     """섞이면 안 된다. NoService는 정상 관측, ParseError는 fail-closed."""
     assert not issubclass(NoServiceError, ParseError)
     assert not issubclass(ParseError, NoServiceError)
+
+
+def test_no_fare_is_neither_no_service_nor_parse_error():
+    assert not issubclass(NoFareError, NoServiceError)
+    assert not issubclass(NoFareError, ParseError)

@@ -81,6 +81,13 @@ class NoServiceError(AdapterError):
     """
 
 
+class NoFareError(AdapterError):
+    """판매 가능한 운임이 없고 운항 여부는 응답만으로 알 수 없다.
+
+    원본 응답만 ``raw_capture``에 남긴다. 가격 행이나 운항 여부를 추측해서
+    ``price_obs``/``route_snapshot``에 쓰지 않는다.
+    """
+
 
 class UnsupportedRequest(AdapterError):
     """아직 구현 범위가 아닌 POS/여정 종류다."""
@@ -306,10 +313,12 @@ class CarrierAdapter(Protocol):
 
         빈 리스트를 돌려주면 안 된다. 행이 0건일 때는 응답 본문을 보고 갈라야 한다.
 
-        * 항공사가 미운항/미판매를 명시했다 -> :class:`NoServiceError`
-        * 그 외 전부(구조를 못 찾음 포함)   -> :class:`ParseError`
+        * 항공사가 미운항을 명시했다             -> :class:`NoServiceError`
+        * 판매 운임 없음만 명시하고 운항은 불명확 -> :class:`NoFareError`
+        * 그 외 전부(구조를 못 찾음 포함)         -> :class:`ParseError`
 
-        판정할 근거가 없으면 :class:`ParseError`다. 헷갈리면 ParseError로 던져라.
+        정상적인 빈 운임 응답이라는 근거조차 없으면 :class:`ParseError`다.
+        헷갈리면 ParseError로 던져라.
         """
         ...
 

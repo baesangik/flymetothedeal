@@ -171,8 +171,9 @@ capture의 `req_date_from`/`req_date_to`는 루프가 정한 값이 아니라 �
 가격이 없는 날짜는 응답 배열에서 빠져 `amount=NULL`로 채운다. 종료일을 월
 중간으로 요청해도 서버가 같은 달 판매 종료일까지 더 주는 실측 사례가 있어,
 요청 범위는 raw에 그대로 남기면서 실제로 받은 뒤쪽 날짜도 보존한다. 빈
-`data=[]`만으로는 비운항과 단순 미판매를 구분할 수 없으므로 `NoServiceError`로
-단정하지 않고 `ParseError`로 중단한다.
+`data=[]`만으로는 비운항과 매진을 구분할 수 없다. 이 경우 `NoFareError`로
+분리해 원본만 보존하고 `price_obs`와 `route_snapshot`에는 아무것도 쓰지 않은 채
+다음 수집을 계속한다.
 
 ## amount는 정수
 
@@ -188,7 +189,7 @@ capture의 `req_date_from`/`req_date_to`는 루프가 정한 값이 아니라 �
 만큼만 적으면 나머지는 `price_obs`의 FK에서 통째로 터진다. 응답에 없는
 필드(`name`/`country`/`tz`)는 지어내지 않고 NULL로 둔다.
 
-## 0건의 두 가지 뜻
+## 0건의 세 가지 뜻
 
 행이 0건일 때 이유를 반드시 갈라야 한다. 섞으면 응답 구조가 바뀌었을 때
 전 노선이 "운항 안 함"으로 조용히 기록되고 아무 에러도 안 난다 — fail-closed로
@@ -196,10 +197,11 @@ capture의 `req_date_from`/`req_date_to`는 루프가 정한 값이 아니라 �
 
 | 상황 | 어댑터가 던지는 것 | 러너 |
 |---|---|---|
-| 항공사가 미운항/미판매를 **명시** | `NoServiceError` | `route_snapshot.is_operating=0`으로 기록하고 계속 |
+| 항공사가 미운항을 **명시** | `NoServiceError` | `route_snapshot.is_operating=0`으로 기록하고 계속 |
+| 판매 운임 없음만 확인되고 운항 여부는 불명 | `NoFareError` | raw만 보존하고 가격/노선 관측 없이 계속 |
 | 그 외 전부(구조를 못 찾음 포함) | `ParseError` | 중단 |
 
-판정할 근거가 없으면 `ParseError`다. 추가로 한 실행에서 미운항 판정 비율이
+정상 빈 응답이라는 근거도 없으면 `ParseError`다. 추가로 한 실행에서 미운항 판정 비율이
 `MAX_NO_SERVICE_RATIO`(기본 20%, 최소 표본 5노선)를 넘으면 러너가
 `NoServiceCanary`로 중단한다.
 
@@ -237,7 +239,7 @@ raw를 먼저 커밋해야 파서가 터져도 응답이 남는다. 남아 있�
 ## 하드 룰
 
 * `price_obs`, `raw_capture`에 UPDATE/DELETE 금지 (트리거가 막는다)
-* `parse` 결과 0건 → `NoServiceError` 또는 `ParseError`. 빈 리스트 반환 금지
+* `parse` 결과 0건 → `NoServiceError`, `NoFareError`, `ParseError` 중 하나. 빈 리스트 반환 금지
 * `amount`는 정수. `0` → 파싱 실패로 보고 예외. 미판매는 `NULL`
 * 공항 목록을 하드코딩하지 않는다
 * 테스트에 목 데이터 금지. 저장된 실응답만 쓴다

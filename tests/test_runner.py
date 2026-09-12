@@ -14,7 +14,14 @@ from dataclasses import replace
 import pytest
 
 from ftd import db, runner
-from ftd.adapter import AdapterError, NoServiceError, ParseError, RawCapture, Route
+from ftd.adapter import (
+    AdapterError,
+    NoFareError,
+    NoServiceError,
+    ParseError,
+    RawCapture,
+    Route,
+)
 from tests.conftest import bodyless_capture
 
 
@@ -68,6 +75,19 @@ def test_no_service_is_recorded_as_not_operating(conn):
 
     snap = conn.execute("SELECT * FROM route_snapshot").fetchone()
     assert snap["is_operating"] == 0 and snap["n_dates"] == 0
+
+
+def test_no_fare_keeps_only_raw_without_guessing_service(conn):
+    summary = runner.collect(
+        conn, _Adapter(NoFareError("판매 운임 없음")), spacing=0
+    )
+
+    assert summary["no_fare"] == 1
+    assert summary["no_fare_captures"] == 1
+    assert summary["rows"] == 0
+    assert conn.execute("SELECT count(*) FROM raw_capture").fetchone()[0] == 1
+    assert conn.execute("SELECT count(*) FROM price_obs").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM route_snapshot").fetchone()[0] == 0
 
 
 def test_no_service_records_every_direction_the_capture_covers(conn):

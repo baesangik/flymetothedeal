@@ -101,8 +101,10 @@
 
 - 파싱 결과가 0건이면 빈 리스트를 돌려주지 말고 이유를 갈라서 던진다.
   항공사가 미운항을 **명시**했을 때만 `NoServiceError`(러너가
-  `route_snapshot.is_operating=0`으로 기록하고 계속), 그 외 전부는
-  `ParseError`(중단)다. 판정 근거가 없으면 `ParseError`다.
+  `route_snapshot.is_operating=0`으로 기록하고 계속)다. 정상 응답에서 판매
+  가능한 운임이 없다는 것만 확인되고 운항 여부는 구분할 수 없으면
+  `NoFareError`로 raw만 보존하며, `price_obs`/`route_snapshot`에는 쓰지 않고
+  계속한다. 그 외는 `ParseError`(중단)다.
 - 0건을 뭉뚱그리면 응답 구조가 바뀌었을 때 전 노선이 "운항 안 함"으로 조용히
   기록된다. fail-closed로 막으려던 바로 그 실패이므로 절대 섞지 않는다.
 - 한 실행에서 미운항 비율이 `runner.MAX_NO_SERVICE_RATIO`를 넘으면 중단한다.
