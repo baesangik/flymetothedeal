@@ -101,7 +101,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  OK   {name}: {summary}")
     for name, error in failures:
         print(f"  FAIL {name}: {error}")
-    return 1 if failures else 0
+    # 노선 하나의 실패는 항공사 전체를 죽이지 않지만(runner.collect가 노선
+    # 단위로 잡아서 넘어간다), 조용히 묻히면 안 된다. exit code에도 반영한다.
+    partial = [(name, s) for name, s in successes if s.get("failed")]
+    for name, s in partial:
+        print(f"  일부 실패 {name}: {s['failed']}개 노선 - {s['failed_routes']}")
+    return 1 if failures or partial else 0
 
 
 if __name__ == "__main__":

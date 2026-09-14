@@ -54,7 +54,7 @@ class RouteResult:
     n_rows: int = 0
     n_priced: int = 0
     n_no_fare_captures: int = 0
-    status: str = "OK"          # OK | NO_FARE | NO_SERVICE | NO_BODY
+    status: str = "OK"          # OK | NO_FARE | NO_SERVICE | NO_BODY | FAILED
     error: str | None = None
 
 
@@ -119,11 +119,12 @@ def collect_route(conn: sqlite3.Connection, adapter: CarrierAdapter, run_id: str
     """노선 1개를 수집한다.
 
     ``ParseError``는 fail-closed로 그대로 올린다(raw는 이미 커밋돼 있다).
-    ``NoServiceError``는 항공사가 미운항을 명시한 경우에만
-    ``route_snapshot.is_operating=0``으로 남긴다. ``NoFareError``는 판매 가능한
-    운임이 없다는 것만 확실하고 운항 여부는 불명확한 경우다. raw만 보존하고
-    가격이나 노선 snapshot은 쓰지 않는다. 구조를 못 찾은 0건은 여기 오지 않는다
-    (어댑터가 ``ParseError``로 던진다).
+    이 함수는 그 노선 자체를 중단할 뿐이다 — 호출자인 :func:`collect`가 노선
+    단위로 잡아서 다음 노선으로 넘어간다. ``NoServiceError``는 항공사가
+    미운항을 명시한 경우에만 ``route_snapshot.is_operating=0``으로 남긴다.
+    ``NoFareError``는 판매 가능한 운임이 없다는 것만 확실하고 운항 여부는
+    불명확한 경우다. raw만 보존하고 가격이나 노선 snapshot은 쓰지 않는다.
+    구조를 못 찾은 0건은 여기 오지 않는다(어댑터가 ``ParseError``로 던진다).
     """
     res = RouteResult(Route(adapter.carrier, origin, destination), trip_type, pos)
     had_no_body = False
@@ -232,18 +233,34 @@ def collect(conn: sqlite3.Connection, adapter: CarrierAdapter, routes=None,
     run_id = db.new_id()
     summary = {"run_id": run_id, "routes": len(routes), "routes_from": routes_from,
                "ok": 0, "no_fare": 0, "no_service": 0,
-               "no_body": 0, "no_fare_captures": 0,
-               "captures": 0, "rows": 0, "aborted": False}
+               "no_body": 0, "failed": 0, "no_fare_captures": 0,
+               "captures": 0, "rows": 0, "aborted": False, "failed_routes": []}
 
     for i, route in enumerate(routes):
-        res = collect_route(conn, adapter, run_id, route.origin, route.destination,
-                            trip_type, pos)
+        try:
+            res = collect_route(conn, adapter, run_id, route.origin, route.destination,
+                                trip_type, pos)
+        except Exception as exc:
+            # 노선 하나의 fail-closed 실패가 나머지 노선까지 끌고 내려가지 않게
+            # 여기서 잡는다. raw는 이미 커밋돼 있고(collect_route 1단계),
+            # 이 노선의 가격 행은 쓰지 않은 채 다음 노선으로 넘어간다. 카나리아와
+            # 달리 이건 항공사 전체가 아니라 이 노선 하나만 조용히 넘기면 안
+            # 되므로 ERROR로 크게 남기고 summary에도 남긴다.
+            log.exception("%s %s->%s 노선 수집 실패, 다음 노선으로 진행",
+                          adapter.carrier, route.origin, route.destination)
+            res = RouteResult(route, trip_type, pos, status="FAILED",
+                              error=f"{type(exc).__name__}: {exc}")
+            summary["failed_routes"].append(
+                f"{route.origin}->{route.destination}: {res.error}"
+            )
+
         summary["captures"] += len(res.capture_ids)
         summary["rows"] += res.n_rows
         summary["no_fare_captures"] += res.n_no_fare_captures
         summary[{
             "OK": "ok", "NO_FARE": "no_fare",
             "NO_SERVICE": "no_service", "NO_BODY": "no_body",
+            "FAILED": "failed",
         }[res.status]] += 1
 
         seen = i + 1

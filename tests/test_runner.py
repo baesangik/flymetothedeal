@@ -15,10 +15,10 @@ import pytest
 
 from ftd import db, runner
 from ftd.adapter import (
-    AdapterError,
     NoFareError,
     NoServiceError,
     ParseError,
+    PriceObs,
     RawCapture,
     Route,
 )
@@ -53,19 +53,54 @@ class _Adapter:
 
 
 def test_raw_is_committed_even_when_parse_blows_up(conn):
-    """파서가 터져도 원본은 남는다. 이게 1층의 존재 이유다."""
-    with pytest.raises(ParseError):
-        runner.collect(conn, _Adapter(ParseError("구조가 바뀌었다")), spacing=0)
+    """파서가 터져도 원본은 남는다. 이게 1층의 존재 이유다.
 
+    노선 하나의 ParseError는 그 노선만 FAILED로 기록하고 실행 전체를
+    죽이지 않는다(다른 노선을 계속 돌게 하려는 의도적 설계).
+    """
+    s = runner.collect(conn, _Adapter(ParseError("구조가 바뀌었다")), spacing=0)
+
+    assert s["failed"] == 1 and s["ok"] == 0
+    assert s["failed_routes"] == ["ICN->KIX: ParseError: 구조가 바뀌었다"]
     assert conn.execute("SELECT count(*) FROM raw_capture").fetchone()[0] == 1
     assert conn.execute("SELECT count(*) FROM price_obs").fetchone()[0] == 0
 
 
 def test_parse_error_never_becomes_no_service(conn):
     """구조를 못 찾은 0건이 '운항 안 함'으로 기록되면 안 된다."""
-    with pytest.raises(ParseError):
-        runner.collect(conn, _Adapter(ParseError("아무것도 못 찾음")), spacing=0)
+    s = runner.collect(conn, _Adapter(ParseError("아무것도 못 찾음")), spacing=0)
+    assert s["failed"] == 1
     assert conn.execute("SELECT count(*) FROM route_snapshot").fetchone()[0] == 0
+
+
+def test_one_route_parse_failure_does_not_stop_the_rest(conn):
+    """노선 하나가 ParseError로 죽어도 나머지 노선은 계속 수집한다."""
+
+    class OneBroken(_Adapter):
+        """ICN-KIX만 파싱이 깨진다. 나머지는 정상 행을 만든다."""
+
+        def parse(self, cap: RawCapture):
+            self.parse_calls += 1
+            if cap.req_origin == "ICN" and cap.req_destination == "KIX":
+                raise ParseError("구조가 바뀌었다")
+            return [
+                PriceObs(
+                    carrier=self.carrier, origin=cap.req_origin,
+                    destination=cap.req_destination, travel_date="2026-09-20",
+                    trip_type="RT_OUT", point_of_sale="KOR", currency="KRW",
+                    price_kind="calendar", amount=100_000, extras={},
+                )
+            ]
+
+    routes = [("ICN", "KIX"), ("ICN", "NRT")]
+    adapter = OneBroken(ParseError("사용 안 함"), routes=routes)
+
+    s = runner.collect(conn, adapter, spacing=0)
+
+    assert adapter.parse_calls == 2  # 두 번째 노선도 실제로 호출됐다
+    assert s["failed"] == 1 and s["ok"] == 1
+    assert s["failed_routes"] == ["ICN->KIX: ParseError: 구조가 바뀌었다"]
+    assert s["rows"] == 1
 
 
 def test_no_service_is_recorded_as_not_operating(conn):
@@ -130,14 +165,19 @@ def test_capture_directions_is_optional_and_defaults_to_the_requested_direction(
 
 
 def test_broken_capture_directions_hook_fails_closed(conn):
-    """방향 목록이 깨지면 조용히 요청 방향으로 되돌아가지 않는다."""
+    """방향 목록이 깨지면 조용히 요청 방향으로 되돌아가지 않는다.
+
+    이 노선은 FAILED로 남고(조용히 요청 방향으로 되돌아가지 않는다), 노선
+    하나의 실패이므로 collect() 자체는 더 이상 올리지 않는다.
+    """
 
     class Broken(_Adapter):
         def capture_directions(self, cap):
             return []
 
-    with pytest.raises(AdapterError):
-        runner.collect(conn, Broken(NoServiceError("판매 없음")), spacing=0)
+    s = runner.collect(conn, Broken(NoServiceError("판매 없음")), spacing=0)
+    assert s["failed"] == 1
+    assert "capture_directions가 빈 목록을 냈다" in s["failed_routes"][0]
 
 
 def test_canary_aborts_when_too_many_routes_look_unserved(conn):
