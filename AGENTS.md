@@ -50,7 +50,7 @@
 | `ftd/jinair_adapter.py` | 진에어 한국발 일본 왕복 달력 |
 | `ftd/runner.py` | 수집 러너. 중앙 노선 순회, fetch → raw 커밋 → parse → rows 커밋, 재파싱, 카나리아 |
 | `ftd/itinerary.py` | 다구간 여정 조합. 순수함수 `search`(날짜 순서·같은 항공사 제약, 총액 오름차순)와 DB 로더 `load_fares` |
-| `ftd/web.py` / `ftd/web.html` | 저장된 가격과 여정 조합을 읽기 전용으로 조회하는 FastAPI/화면 |
+| `ftd/web.py` / `ftd/fly.html` / `ftd/web.html` | 저장된 가격과 여정 조합을 읽기 전용으로 조회하는 FastAPI. `/`는 단순 최저가탐색 화면(`fly.html`, fly.kyabe.me), `/classic`은 상세 조회 화면(`web.html`) |
 | `tests/` | 단위·계약 테스트 |
 | `tests/fixtures/raw/` | 실제 응답을 저장한 테스트 fixture |
 | `legacy/` | 구 fli/Google Flights 수집기와 그 테스트·픽스처. 참고용 보관이며 유지보수하지 않고, `pytest` 수집 대상도 아니다 |

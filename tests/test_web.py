@@ -122,8 +122,16 @@ def web_client(tmp_path):
     yield _ASGIClient(create_app(path))
 
 
-def test_index_has_search_interface(web_client):
-    response = web_client.get("/")
+def test_index_is_simple_lowest_fare_search(web_client):
+    text = web_client.get("/").text
+    assert "최저가탐색" in text
+    for label in ("알빠노", "n박 n일", "당일치기", "주말", "구간선택", "빨리", "어디든지", "검색"):
+        assert label in text
+    assert "/api/legend-itinerary" in text
+
+
+def test_classic_has_search_interface(web_client):
+    response = web_client.get("/classic")
     assert response.status_code == 200
     assert "출발 공항" in response.text
     assert "가격 확인" in response.text
@@ -431,8 +439,8 @@ def test_legend_itinerary_rejects_unknown_airport(web_client):
     assert "공항 마스터에 없는 공항" in response.json()["detail"]
 
 
-def test_index_has_legend_itinerary_interface(web_client):
-    text = web_client.get("/").text
+def test_classic_has_legend_itinerary_interface(web_client):
+    text = web_client.get("/classic").text
     assert "레전드 동선" in text
     assert '<form id="journey-form">' in text
     assert "필수 방문지" in text

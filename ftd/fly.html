@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>최저가탐색</title>
+<style>
+  :root {
+    --bg: #fff; --fg: #000; --mute: #777; --line: rgba(0,0,0,.16);
+    --panel: rgba(255,255,255,.62);
+    --sea: #f6f6f6; --grat: #ececec; --land: #e3e3e3; --hi: #c4c4c4; --limb: #e6e6e6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #000; --fg: #fff; --mute: #888; --line: rgba(255,255,255,.2);
+      --panel: rgba(0,0,0,.55);
+      --sea: #0a0a0a; --grat: #141414; --land: #1b1b1b; --hi: #3b3b3b; --limb: #1a1a1a;
+    }
+  }
+  * { box-sizing: border-box; border-radius: 0 !important; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
+    font: 15px/1.4 system-ui, -apple-system, "Pretendard", "Noto Sans KR", sans-serif; }
+  #globe { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 0; }
+  main { position: relative; z-index: 1; min-height: 100%; display: flex; flex-direction: column;
+    align-items: center; padding: 12vh 16px 64px; }
+  h1 { margin: 0 0 20px; font-size: 28px; font-weight: 700; letter-spacing: -.02em; }
+  .panel { width: min(560px, 100%); background: var(--panel); border: 1px solid var(--line);
+    -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+  .row { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border-bottom: 1px solid var(--line); }
+  .row:last-child { border-bottom: 0; }
+  .row > * + * { border-left: 1px solid var(--line); }
+  .sub { display: none; gap: 8px; align-items: center; padding: 10px 12px;
+    border-bottom: 1px solid var(--line); }
+  .sub.on { display: flex; flex-wrap: wrap; }
+  button, select, input { font: inherit; color: inherit; background: transparent; border: 0;
+    -webkit-appearance: none; appearance: none; }
+  .row button { padding: 14px 6px; cursor: pointer; white-space: nowrap; }
+  .row button:hover { background: rgba(127,127,127,.12); }
+  .row button[aria-pressed="true"] { background: var(--fg); color: var(--bg); }
+  select, input[type=date] { border: 1px solid var(--line); padding: 7px 10px; background: var(--bg); }
+  select { padding-right: 26px; background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+    background-position: calc(100% - 14px) 50%, calc(100% - 9px) 50%; background-size: 5px 5px; background-repeat: no-repeat; }
+  .dest { display: none; grid-template-columns: repeat(4, 1fr); border-bottom: 1px solid var(--line); }
+  .dest.on { display: grid; }
+  .dest button { padding: 10px 4px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line);
+    cursor: pointer; font-size: 14px; }
+  .dest button:nth-child(4n) { border-right: 0; }
+  .dest button[aria-pressed="true"] { background: var(--fg); color: var(--bg); }
+  #go { width: 100%; padding: 16px; background: var(--fg); color: var(--bg); font-weight: 700;
+    letter-spacing: .3em; cursor: pointer; }
+  #go:disabled { opacity: .5; cursor: progress; }
+  .label { color: var(--mute); font-size: 13px; }
+  #out { width: min(560px, 100%); margin-top: 16px; }
+  #out .panel + .panel { margin-top: -1px; }
+  .msg { padding: 14px; color: var(--mute); }
+  table { width: 100%; border-collapse: collapse; }
+  td { padding: 10px 12px; border-top: 1px solid var(--line); vertical-align: top; }
+  tr:first-child td { border-top: 0; }
+  td.p { text-align: right; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .s { color: var(--mute); font-size: 13px; }
+  .foot { padding: 10px 12px; color: var(--mute); font-size: 12px; border-top: 1px solid var(--line); }
+</style>
+</head>
+<body>
+<svg id="globe" aria-hidden="true"></svg>
+<main>
+  <h1>최저가탐색</h1>
+  <div class="panel">
+    <div class="row" data-group="len">
+      <button data-v="any" aria-pressed="true">알빠노</button>
+      <button data-v="range">n박 n일</button>
+      <button data-v="day">당일치기</button>
+      <button data-v="weekend">주말</button>
+    </div>
+    <div class="sub" id="len-sub">
+      <select id="n-from"></select><span>~</span><select id="n-to"></select>
+    </div>
+    <div class="row" data-group="when">
+      <button data-v="any" aria-pressed="true">알빠노</button>
+      <button data-v="range">구간선택</button>
+      <button data-v="soon">빨리</button>
+    </div>
+    <div class="sub" id="when-sub">
+      <input type="date" id="d-from"><span>부터</span><input type="date" id="d-to"><span>까지</span>
+    </div>
+    <div class="row">
+      <button id="dest-btn">목적지 [ 어디든지 ]</button>
+    </div>
+    <div class="dest" id="dest"></div>
+    <div class="row"><button id="go">검색</button></div>
+  </div>
+  <div id="out"></div>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+const state = { len: "any", when: "any", dest: null };
+let KR = [], JP = [], NAMES = {};
+
+function today() {
+  const d = new Date();
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+}
+
+// ── 버튼 그룹 ──
+document.querySelectorAll(".row[data-group]").forEach((row) => {
+  row.addEventListener("click", (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    row.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", x === b));
+    state[row.dataset.group] = b.dataset.v;
+    $(`#${row.dataset.group}-sub`).classList.toggle("on", b.dataset.v === "range");
+  });
+});
+
+for (let n = 1; n <= 98; n++) {
+  const label = `${n}박 ${n + 1}일`;
+  $("#n-from").add(new Option(label, n));
+  $("#n-to").add(new Option(label, n));
+}
+$("#n-from").value = 1; $("#n-to").value = 3;
+$("#n-from").onchange = () => { if (+$("#n-to").value < +$("#n-from").value) $("#n-to").value = $("#n-from").value; };
+$("#n-to").onchange = () => { if (+$("#n-to").value < +$("#n-from").value) $("#n-from").value = $("#n-to").value; };
+$("#d-from").value = today(); $("#d-from").min = today(); $("#d-to").min = today();
+
+// ── 목적지 ──
+$("#dest-btn").onclick = () => $("#dest").classList.toggle("on");
+function renderDest() {
+  const box = $("#dest"); box.innerHTML = "";
+  const opts = [[null, "어디든지"], ...JP.map((c) => [c, NAMES[c] || c])];
+  for (const [code, name] of opts) {
+    const b = document.createElement("button");
+    b.textContent = name; b.title = code || "";
+    b.setAttribute("aria-pressed", code === state.dest);
+    b.onclick = () => {
+      state.dest = code;
+      $("#dest-btn").textContent = `목적지 [ ${name} ]`;
+      box.classList.remove("on"); renderDest();
+    };
+    box.appendChild(b);
+  }
+  while (box.children.length % 4) box.appendChild(document.createElement("span"));
+}
+
+fetch("/api/airports").then((r) => r.json()).then((j) => {
+  for (const a of j.airports) {
+    if (!a.price_count) continue;
+    NAMES[a.iata] = (a.name || a.iata).split("/")[0];
+    if (a.country === "KR") KR.push(a.iata);
+    if (a.country === "JP") JP.push(a.iata);
+  }
+  JP.sort((a, b) => NAMES[a].localeCompare(NAMES[b], "ko"));
+  renderDest();
+});
+
+// ── 검색 ──
+const DOW = "일월화수목금토";
+const fmt = (s) => { const d = new Date(s + "T00:00:00"); return `${d.getMonth() + 1}/${d.getDate()}(${DOW[d.getDay()]})`; };
+const won = (n) => n.toLocaleString("ko-KR") + "원";
+const isWeekend = (j) => {
+  const a = new Date(j.depart_date + "T00:00:00").getDay(), b = new Date(j.last_date + "T00:00:00").getDay();
+  return [5, 6, 0].includes(a) && [5, 6, 0].includes(b) && j.duration_days <= 2;
+};
+
+$("#go").onclick = async () => {
+  if (!KR.length) return;
+  const p = new URLSearchParams({
+    origins: KR.join(","), destinations: KR.join(","),
+    candidates: state.dest || JP.join(","), max_visits: 1,
+    date_from: today(), sort: state.when === "soon" ? "depart_date" : "price", limit: 50,
+  });
+  if (state.len === "any") { p.set("min_nights", 0); p.set("max_nights", 365); }
+  if (state.len === "range") { p.set("min_nights", $("#n-from").value); p.set("max_nights", $("#n-to").value); }
+  if (state.len === "day") { p.set("min_nights", 0); p.set("max_nights", 0); }
+  if (state.len === "weekend") { p.set("min_nights", 0); p.set("max_nights", 2); p.set("limit", 200); }
+  if (state.when === "range") {
+    if ($("#d-from").value) p.set("date_from", $("#d-from").value);
+    if ($("#d-to").value) p.set("date_to", $("#d-to").value);
+  }
+  const out = $("#out");
+  out.innerHTML = '<div class="panel msg">찾는 중…</div>';
+  $("#go").disabled = true;
+  try {
+    const r = await fetch("/api/legend-itinerary?" + p);
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.detail ? JSON.stringify(j.detail) : r.status);
+    let rows = j.journeys;
+    if (state.len === "weekend") rows = rows.filter(isWeekend);
+    rows = rows.slice(0, 30);
+    if (!rows.length) { out.innerHTML = '<div class="panel msg">조건에 맞는 가격이 없습니다.</div>'; return; }
+    const trs = rows.map((x) => {
+      const [o, d, back] = x.route;
+      const n = x.duration_days;
+      return `<tr><td><b>${NAMES[d] || d}</b> <span class="s">${o}→${d}→${back}</span><br>
+        <span class="s">${fmt(x.depart_date)} – ${fmt(x.last_date)} · ${n ? `${n}박 ${n + 1}일` : "당일"} · ${x.carrier_name || x.carrier}</span></td>
+        <td class="p">${won(x.total_amount)}</td></tr>`;
+    }).join("");
+    const at = j.latest_observed_at ? j.latest_observed_at.slice(0, 16).replace("T", " ") + " UTC" : "-";
+    out.innerHTML = `<div class="panel"><table>${trs}</table>
+      <div class="foot">왕복 달력 가격의 합(추정). 최근 수집 ${at}</div></div>`;
+  } catch (e) {
+    out.innerHTML = `<div class="panel msg">실패: ${String(e.message || e).replace(/</g, "&lt;")}</div>`;
+  } finally { $("#go").disabled = false; }
+};
+
+// ── 배경 지구본 (정사영, 한국·일본 근처 확대) ──
+const LAND = [
+  // 동아시아 대륙(한반도 포함, 내륙은 화면 밖에서 닫음)
+  [[108,21.5],[110,21],[111,21.5],[113,22.2],[114.2,22.3],[116.5,23],[117.5,23.8],[118.5,24.6],[119.5,25.5],[119.7,26.6],[120.3,27.5],[121,28.5],[121.9,29.9],[121.2,30.3],[121.9,31],[121.3,31.8],[120.8,32.6],[120.3,34.3],[119.2,34.8],[119.6,35.6],[120.7,36.4],[122.5,37],[121.5,37.6],[120.3,37.6],[119,37.2],[118.9,38],[117.7,38.9],[118.5,39.2],[119.5,39.9],[121,40.8],[122,40.5],[121.2,39.5],[121.6,38.9],[122.3,39.4],[123.5,39.8],[124.4,40],[124.7,39.6],[125.4,39.3],[125.1,38.6],[125,38],[125.8,37.9],[126.6,37.7],[126.6,37],[126.2,36.6],[126.5,36],[126.7,35.5],[126.3,35],[126.4,34.4],[127,34.5],[127.6,34.6],[128.5,34.9],[129,35.1],[129.4,35.5],[129.5,36.1],[129.4,37],[129,37.7],[128.4,38.5],[127.9,39.1],[127.5,39.8],[128.5,40.2],[129.5,40.8],[129.8,41.4],[130.7,42.3],[131.2,42.6],[132,43.2],[133.2,42.8],[135,43.8],[137,45.3],[138.5,47],[140.3,48.5],[140.6,50],[141.4,52.2],[140.8,53.5],[137.5,54],[135.5,55],[137,56.5],[140,60],[150,62],[160,70]],
+  [[142,46],[142.2,47.5],[142,49],[142.3,51],[143,53],[142.8,54.3],[143.3,52.5],[143.2,50],[144.4,49],[143.5,46.5],[142.5,46.7]],
+  [[120.1,23],[120.7,22],[121,22.3],[121.6,24],[121.9,25],[121.5,25.3],[120.7,24.6]],
+  [[120.6,18.5],[121.6,18.4],[122.3,17],[121.5,15.8],[121.3,14.3],[120.6,14.3],[120,16],[120.4,17.5]],
+  [[108.6,19.2],[109.5,18.2],[110.5,18.7],[111,19.7],[110.3,20.1],[109.2,19.9]],
+];
+// 대륙 내륙은 화면 밖 위도·경도선을 따라 촘촘히 닫는다(직선 현이 화면을 가로지르지 않게).
+for (let lon = 160; lon >= 40; lon -= 2) LAND[0].push([lon, 80]);
+for (let lat = 80; lat >= 10; lat -= 2) LAND[0].push([40, lat]);
+for (let lon = 40; lon <= 106; lon += 2) LAND[0].push([lon, 10]);
+const HI = [
+  // 남한
+  [[126.6,37.7],[127,38],[127.5,38.3],[128.3,38.6],[128.4,38.5],[129,37.7],[129.4,37],[129.5,36.1],[129.4,35.5],[129,35.1],[128.5,34.9],[127.6,34.6],[127,34.5],[126.4,34.4],[126.3,35],[126.7,35.5],[126.5,36],[126.2,36.6],[126.6,37]],
+  [[126.15,33.3],[126.3,33.2],[126.6,33.22],[126.9,33.32],[126.95,33.45],[126.7,33.55],[126.4,33.5]],
+  // 일본: 규슈·시코쿠·혼슈·홋카이도·오키나와
+  [[129.6,33.3],[130,33.6],[130.4,33.9],[131,33.95],[131.6,33.6],[131.7,33.1],[131.9,32.6],[131.4,31.6],[131.1,31.2],[130.7,31],[130.2,31.3],[130.3,32.1],[130,32.6],[129.8,32.8]],
+  [[132.5,33.3],[132.6,33.9],[133.4,34.2],[134.2,34.3],[134.7,34],[134.3,33.6],[133.6,33.4],[133,32.8],[132.6,32.9]],
+  [[130.9,34],[131.4,34.4],[132.2,35],[133.1,35.5],[134.3,35.6],[135.3,35.6],[135.8,35.6],[136,36],[136.7,36.8],[137.1,37],[137.3,36.8],[138.2,37.1],[138.9,37.8],[139.5,38.5],[139.9,39.3],[140,40.2],[140.3,41.2],[141,41.3],[141.5,40.5],[142,39.5],[141.6,38.3],[141,38],[141,37],[140.6,36.3],[140.9,35.7],[140.4,35.1],[139.8,35],[139.7,35.4],[139.2,35.2],[138.8,34.6],[138.2,34.6],[137.3,34.7],[136.9,34.3],[136.3,34],[135.8,33.5],[135.1,34.2],[135.4,34.7],[134.6,34.8],[133.5,34.5],[132.4,34.3],[131.9,33.95],[131,33.95]],
+  [[140,41.5],[140.1,42.3],[139.8,42.6],[140.4,43.3],[141.4,43.3],[141.6,44.3],[141.9,45.4],[142.7,44.8],[143.6,44.2],[144.8,43.9],[145.3,44.3],[145.6,43.3],[144.3,42.9],[143.3,42],[141.8,42.6],[141,42.3],[140.4,41.8]],
+  [[127.6,26.1],[127.9,26.4],[128.3,26.8],[128.2,26.9],[127.8,26.6],[127.6,26.3]],
+];
+const R0 = Math.PI / 180, LON0 = 131, LAT0 = 24;
+
+function drawGlobe() {
+  const svg = $("#globe"), W = innerWidth, H = innerHeight;
+  const R = Math.max(W, H) * 0.9;
+  // 한국·일본(약 133E 36N)이 화면 가운데 조금 위에 오도록 지구 중심을 아래로 둔다.
+  const [fx, fy] = raw(133, 36);
+  const cx = W / 2 - fx * R, cy = H * 0.62 - fy * R;
+  const proj = ([lon, lat]) => { const [x, y] = raw(lon, lat); return [cx + x * R, cy + y * R]; };
+  const path = (ring) => "M" + ring.map((p) => proj(p).map((v) => v.toFixed(1)).join(",")).join("L") + "Z";
+  let g = "";
+  for (let lon = 60; lon <= 200; lon += 10) {
+    const pts = []; for (let lat = -80; lat <= 80; lat += 2) if (visible(lon, lat)) pts.push(proj([lon, lat]));
+    if (pts.length) g += "M" + pts.map((p) => p.map((v) => v.toFixed(1)).join(",")).join("L");
+  }
+  for (let lat = -80; lat <= 80; lat += 10) {
+    const pts = []; for (let lon = 40; lon <= 220; lon += 2) if (visible(lon, lat)) pts.push(proj([lon, lat]));
+    if (pts.length) g += "M" + pts.map((p) => p.map((v) => v.toFixed(1)).join(",")).join("L");
+  }
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.innerHTML =
+    `<circle cx="${cx}" cy="${cy}" r="${R}" fill="var(--sea)" stroke="var(--limb)" stroke-width="1"/>` +
+    `<path d="${g}" fill="none" stroke="var(--grat)" stroke-width="1"/>` +
+    `<path d="${LAND.map(path).join("")}" fill="var(--land)"/>` +
+    `<path d="${HI.map(path).join("")}" fill="var(--hi)"/>`;
+}
+function raw(lon, lat) {
+  const l = (lon - LON0) * R0, p = lat * R0, p0 = LAT0 * R0;
+  return [Math.cos(p) * Math.sin(l), -(Math.cos(p0) * Math.sin(p) - Math.sin(p0) * Math.cos(p) * Math.cos(l))];
+}
+function visible(lon, lat) {
+  const l = (lon - LON0) * R0, p = lat * R0, p0 = LAT0 * R0;
+  return Math.sin(p0) * Math.sin(p) + Math.cos(p0) * Math.cos(p) * Math.cos(l) > 0;
+}
+drawGlobe();
+addEventListener("resize", drawGlobe);
+</script>
+</body>
+</html>

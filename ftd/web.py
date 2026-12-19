@@ -19,7 +19,8 @@ from fastapi.responses import HTMLResponse
 
 from ftd import db, itinerary
 
-INDEX_HTML = Path(__file__).with_name("web.html")
+INDEX_HTML = Path(__file__).with_name("fly.html")
+CLASSIC_HTML = Path(__file__).with_name("web.html")
 
 CARRIER_NAMES = {
     "LJ": "진에어",
@@ -357,6 +358,10 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     async def index() -> str:
         return INDEX_HTML.read_text(encoding="utf-8")
+
+    @app.get("/classic", response_class=HTMLResponse, include_in_schema=False)
+    async def classic() -> str:
+        return CLASSIC_HTML.read_text(encoding="utf-8")
 
     @app.get("/api/health")
     async def health() -> dict[str, Any]:
