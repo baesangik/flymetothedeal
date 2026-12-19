@@ -321,6 +321,56 @@ def test_real_all_no_flights_shape_accepts_string_null_currency():
         JejuAirAdapter(profile_dir=None).parse(cap)
 
 
+def _nosale_capture(origin: str, destination: str, fixture: str) -> RawCapture:
+    """2026-12-19 판매 전 창(searchStartDate=2027-04-01) 실제 응답."""
+    request = {
+        "tripRoute": [
+            {"searchStartDate": "2027-04-01", "originAirport": origin,
+             "destinationAirport": destination},
+            {"searchStartDate": "2027-04-01", "originAirport": destination,
+             "destinationAirport": origin},
+        ],
+        "passengers": [{"type": "ADT", "count": "1"}],
+    }
+    return replace(
+        _capture(),
+        captured_at="2026-12-19T17:13:52Z",
+        request_body=urlencode({
+            "lowestFareCalendar": json.dumps(request, separators=(",", ":")),
+            "pageId": "0000000127",
+        }),
+        req_origin=origin,
+        req_destination=destination,
+        req_date_from="2027-04-01",
+        req_date_to="2027-05-31",
+        body=(RAW / fixture).read_bytes(),
+    )
+
+
+@pytest.mark.parametrize(
+    ("origin", "destination", "fixture"),
+    [
+        # currencyCode="null", includeTaxesAndFees=false
+        ("GMP", "CTS", "jejuair_gmpcts_rt_20270401_nosale.json"),
+        # currencyCode 키 없음, includeTaxesAndFees=true, source=CACHE
+        ("ICN", "FSZ", "jejuair_icnfsz_rt_20270401_nosale.json"),
+    ],
+)
+def test_real_nosale_month_all_no_flights_is_no_service(origin, destination, fixture):
+    cap = _nosale_capture(origin, destination, fixture)
+    with pytest.raises(NoServiceError, match="모든 달력 행"):
+        JejuAirAdapter(profile_dir=None).parse(cap)
+
+
+def test_excluded_taxes_with_any_fare_still_fails_closed():
+    payload = json.loads(CALENDAR.read_bytes())
+    payload["data"]["lowfares"]["includeTaxesAndFees"] = False
+    cap = replace(_capture(), body=json.dumps(payload).encode())
+
+    with pytest.raises(ParseError, match="세금/수수료 포함 총액"):
+        JejuAirAdapter(profile_dir=None).parse(cap)
+
+
 def test_string_null_currency_with_any_fare_still_fails_closed():
     payload = json.loads(CALENDAR.read_bytes())
     payload["data"]["lowfares"]["currencyCode"] = "null"

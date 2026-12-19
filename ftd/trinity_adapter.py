@@ -21,6 +21,7 @@
 * 응답 서버의 날짜 경계가 한국 시간보다 늦게 넘어가 요청 시작일 바로 앞의
   날짜가 붙을 수 있다(2026-09-13 02:44 KST 실측에서 2026-09-12 한 날). 창 앞의
   날짜는 버리되, 창 안의 누락과 창 뒤의 초과 날짜는 계속 fail-closed한다.
+  노선별 판매 종료일이 창 끝보다 이르면 응답은 거기서 끝나고, 그건 허용한다.
 * 일반 request context에서 같은 POST를 재현하면 Akamai가 403을 반환했다. 따라서
   우회하지 않고 실제 페이지의 ``calendarLowestFareAppend``가 보내는 AJAX 응답을
   Playwright로 관찰한다.
@@ -435,9 +436,16 @@ class TrinityAirwaysAdapter(ChromeAdapter):
                     )
                 )
 
+            # 창 시작부터는 빠짐없이 와야 하지만, 끝은 노선별 판매 종료일에서
+            # 일찍 멈출 수 있다. 2026-12-19 실측: 초기화 응답의 일본 판매
+            # 종료일은 2027-10-31인데 PUS-CTS, PUS-NRT, TAE-CTS는 양방향 모두
+            # 2027-10-18에서 끝났다(같은 날 다른 16개 노선은 10-31까지).
+            if not actual_dates:
+                raise ParseError(f"트리니티 {payload_key} 요청 창 안의 날짜가 없다")
+            last_date = max(actual_dates)
             expected_dates = {
                 date.fromordinal(ordinal)
-                for ordinal in range(date_from.toordinal(), date_to.toordinal() + 1)
+                for ordinal in range(date_from.toordinal(), last_date.toordinal() + 1)
             }
             if actual_dates != expected_dates:
                 missing = sorted(expected_dates - actual_dates)

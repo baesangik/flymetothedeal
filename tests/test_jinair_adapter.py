@@ -105,12 +105,39 @@ def test_days_absent_from_the_calendar_are_kept_as_null_with_a_reason():
             assert row.extras == {}
 
 
-def test_truncated_calendar_fails_closed():
+def test_calendar_missing_window_start_fails_closed():
     payload = json.loads(OUT.read_bytes())
-    cap = replace(_capture(OUT), body=json.dumps(payload[:30]).encode())
+    cap = replace(_capture(OUT), body=json.dumps(payload[30:]).encode())
 
     with pytest.raises(ParseError, match="요청 창을 덮지 않는다"):
         JinAirAdapter(profile_dir=None).parse(cap)
+
+
+#: 2026-12-19 실제 ICN->UKB 출국 달력. 180일 창(~2027-06-17) 중
+#: 동계 스케줄 마지막 날 2027-03-27에서 끝났다.
+SEASON_END = RAW / "jinair_icnukb_rt_20261220_seasonend.json"
+
+
+def test_real_calendar_ending_before_window_end_keeps_tail_absent():
+    cap = replace(
+        _capture(SEASON_END),
+        captured_at="2026-12-19T17:12:57Z",
+        request_url="https://fare.jinair.com/ICNUKB/RT/KOR/KRW/totalamounts.json",
+        req_destination="UKB",
+        req_date_from="2026-12-20",
+        req_date_to="2027-06-17",
+    )
+    rows = JinAirAdapter(profile_dir=None).parse(cap)
+    by_date = {row.travel_date: row for row in rows}
+
+    assert min(by_date) == "2026-12-20"
+    assert max(by_date) == "2027-06-17"
+    assert len(rows) == 180
+    assert by_date["2027-03-27"].amount is not None
+    tail = [by_date[d] for d in sorted(by_date) if d > "2027-03-27"]
+    assert len(tail) == 82
+    assert all(r.amount is None and r.extras == {"absent_from_calendar": True}
+               for r in tail)
 
 
 def test_non_integer_in_mutated_real_response_fails_closed():

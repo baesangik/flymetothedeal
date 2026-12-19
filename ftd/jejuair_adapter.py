@@ -651,7 +651,13 @@ class JejuAirAdapter(ChromeAdapter):
         # JSON null이 아니라 문자열 "null"로 직렬화했다. 이 경우 금액은
         # 파싱하지 않고 아래의 명시적 전 행 미운항 판정으로 끝난다. 가격이
         # 하나라도 있거나 noFlights 근거가 불완전하면 종전대로 fail-closed다.
-        explicit_no_service = currency == "null" and all(
+        #
+        # 2026-12-19 실측(판매 전인 2027-04 창 26건)에서 같은 전 행 noFlights
+        # 응답이 두 형태로 더 왔다. GMP<->CTS 등 24건은 ``"null"``에
+        # ``includeTaxesAndFees=false``, ICN<->FSZ 2건은 ``currencyCode`` 키 자체가
+        # 없었다. 셋 다 금액이 하나도 없으므로 통화·세금 포함 여부를 해석할
+        # 대상이 없다. 그래서 이 판정이 서면 그 두 검사를 건너뛴다.
+        explicit_no_service = currency in ("null", None) and all(
             isinstance(item, dict)
             and item.get("noFlights") is True
             and item.get("lowestFareAmount") is None
@@ -662,7 +668,7 @@ class JejuAirAdapter(ChromeAdapter):
                 f"제주항공 달력 currency={currency!r}, 요청={cap.req_currency!r}"
             )
         normalized_currency = cap.req_currency if explicit_no_service else currency
-        if lowfares.get("includeTaxesAndFees") is not True:
+        if lowfares.get("includeTaxesAndFees") is not True and not explicit_no_service:
             raise ParseError("제주항공 달력이 세금/수수료 포함 총액 응답이 아니다")
         source = lowfares.get("source")
         active_dynamo = lowfares.get("activeDynamoDb")

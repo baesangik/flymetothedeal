@@ -297,3 +297,31 @@ def test_all_non_operating_is_recorded_in_both_directions(conn):
         ("ICN", "KIX", 0),
         ("KIX", "ICN", 0),
     ]
+
+
+#: 2026-12-19 실제 PUS-CTS 응답. 일본 판매 종료일(2027-10-31)보다 이른
+#: 2027-10-18에서 양방향 모두 끝났다.
+SALE_END = RAW / "trinity_puscts_rt_20261220_saleend.json"
+
+
+def test_real_route_sale_ending_before_japan_sale_end_is_accepted():
+    cap = replace(
+        _capture(),
+        captured_at="2026-12-19T17:30:12Z",
+        request_body=(
+            "tripType=RT&bookingType=HI&currency=KRW&depAirport=PUS&"
+            "arrAirport=CTS&baseDeptAirportCode=PUS"
+        ),
+        req_origin="PUS",
+        req_destination="CTS",
+        req_date_from="2026-12-20",
+        req_date_to="2027-10-31",
+        body=SALE_END.read_bytes(),
+    )
+    rows = TrinityAirwaysAdapter(profile_dir=None).parse(cap)
+
+    for trip_type in ("RT_OUT", "RT_IN"):
+        dates = sorted(r.travel_date for r in rows if r.trip_type == trip_type)
+        assert dates[0] == "2026-12-20"
+        assert dates[-1] == "2027-10-18"
+        assert len(dates) == 303

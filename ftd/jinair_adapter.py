@@ -416,15 +416,22 @@ class JinAirAdapter(ChromeAdapter):
     @staticmethod
     def _assert_covers_window(cap: RawCapture, priced: dict[str, int],
                               window_from: date, window_to: date) -> None:
-        """달력이 요청 창의 양 끝에 닿았는지 본다.
+        """달력이 요청 창의 앞 끝에 닿았는지 본다.
 
-        중간이 비는 건 정상이다(그날은 안 판다). 앞이나 뒤가 통째로 잘려 오는
-        것은 구조 변화나 부분 응답이므로 fail-closed 대상이다.
+        중간이 비는 건 정상이다(그날은 안 판다). 앞이 통째로 잘려 오는 것은
+        구조 변화나 부분 응답이므로 fail-closed 대상이다.
+
+        뒤는 노선별 판매 종료일에서 일찍 끝날 수 있다. 2026-12-19 실측:
+        ICN->UKB, PUS->CTS 출국 달력은 동계 스케줄 마지막 날(2027-03-27)에서,
+        계절 노선 PUS->SHI는 2027-02-28에서 끝났다. 반대 방향과 다른 노선은
+        180일 창 끝(06-17)까지 왔다. 응답은 노선별 정적 JSON 한 덩어리라 잘려서
+        오면 JSON이 깨진다. 창 끝까지 남는 날은 다른 빈 날과 같이
+        ``absent_from_calendar`` 행이 된다.
         """
         slack = timedelta(days=CALENDAR_EDGE_SLACK_DAYS)
         first = date.fromisoformat(min(priced))
         last = date.fromisoformat(max(priced))
-        if first > window_from + slack or last < window_to - slack:
+        if first > window_from + slack:
             raise ParseError(
                 f"진에어 달력이 요청 창을 덮지 않는다 "
                 f"({cap.req_origin}->{cap.req_destination}): "
