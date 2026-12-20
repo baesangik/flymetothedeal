@@ -18,23 +18,6 @@ def test_registry_contains_current_adapters():
     )
 
 
-def test_every_adapter_reads_routes_without_starting_browser():
-    expected_counts = {"LJ": 18, "7C": 27, "TW": 19, "ZE": 7}
-
-    for adapter_type in (
-        JinAirAdapter,
-        JejuAirAdapter,
-        TrinityAirwaysAdapter,
-        EastarJetAdapter,
-    ):
-        adapter = adapter_type(profile_dir=None)
-        routes = adapter.routes()
-        assert len(routes) == expected_counts[adapter.carrier]
-        assert {route.carrier for route in routes} == {adapter.carrier}
-
-    assert all(route.origin != "CJU" for route in JejuAirAdapter(profile_dir=None).routes())
-
-
 def test_run_all_continues_after_adapter_failure(tmp_path, monkeypatch):
     events = []
 

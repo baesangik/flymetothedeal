@@ -28,10 +28,11 @@ PRICE_KINDS = ("calendar", "availability")
 #: 요청 단위의 여정 종류. price_obs의 trip_type과 다르다(요청은 RT 한 번, 행은 RT_OUT/RT_IN).
 REQ_TRIP_TYPES = ("OW", "RT")
 
-#: 사람이 직접 관리하는 수집 대상 노선 문서. 항공사 UI의 표시 노선은 경유편까지
-#: 섞일 수 있으므로 가격 수집 대상을 자동으로 넓히지 않는다.
+#: 수집 제외 정책 문서. 수집 대상 노선은 항공사 예약 화면이 매 실행 알려 주는
+#: 한국→일본 왕복 노선이고, 이 문서에는 그중 사람이 뺀 것만 적는다.
 DEFAULT_ROUTES_FILE = Path(__file__).resolve().parent.parent / "routes.toml"
 _ROUTE_TEXT = re.compile(r"([A-Z]{3})-([A-Z]{3})\Z")
+_IATA_TEXT = re.compile(r"[A-Z]{3}\Z")
 
 
 #: 봇 차단/확인 화면에서 공통으로 보이는 문구.
@@ -97,6 +98,15 @@ class RouteConfigError(AdapterError):
     """중앙 노선 문서가 없거나 형식이 잘못됐다."""
 
 
+class BrowserGoneError(AdapterError):
+    """수집에 쓰던 Chrome이나 Playwright 드라이버가 죽었다.
+
+    죽은 연결에 계속 요청하면 예외 대신 무한정 멈출 수 있다(2026-12-20 Chrome
+    크래시 뒤 약 23시간 정지). 러너는 이걸 노선 하나의 실패로 삼키지 않고 그
+    항공사 수집을 중단한다.
+    """
+
+
 class BotChallengeError(ParseError):
     """CAPTCHA/봇 차단을 만났다. 우회하거나 재시도하지 않고 중단한다."""
 
@@ -118,11 +128,44 @@ class Route:
     destination: str
 
 
-def load_routes(carrier: str, path: Path | str = DEFAULT_ROUTES_FILE) -> list[Route]:
-    """단일 TOML 문서에서 ``carrier``의 수집 대상 노선을 읽는다.
+@dataclass(frozen=True)
+class RoutePolicy:
+    """한 항공사의 수집 제외 정책."""
 
-    문서 오류 때 최근 수집 이력이나 항공사 표시 노선으로 폴백하지 않는다. 사람이
-    제외한 노선이 다시 수집되는 것보다 실행을 중단하고 문서를 고치는 편이 안전하다.
+    carrier: str
+    exclude: frozenset[tuple[str, str]] = frozenset()
+    exclude_origins: frozenset[str] = frozenset()
+
+    def excludes(self, route: Route) -> bool:
+        return (
+            route.origin in self.exclude_origins
+            or (route.origin, route.destination) in self.exclude
+        )
+
+    def apply(self, offered: list[Route]) -> list[Route]:
+        """항공사가 제시한 노선에서 제외 대상을 뺀다. 순서는 유지한다."""
+        return [route for route in offered if not self.excludes(route)]
+
+
+_POLICY_KEYS = {"exclude", "exclude_origins"}
+
+
+def _string_list(route_path: Path, carrier: str, key: str, value) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+        raise RouteConfigError(
+            f"{route_path}: carriers.{carrier}.{key}는 문자열 배열이어야 한다"
+        )
+    if len(set(value)) != len(value):
+        raise RouteConfigError(f"{route_path}: carriers.{carrier}.{key}에 중복이 있다")
+    return value
+
+
+def load_route_policy(carrier: str, path: Path | str = DEFAULT_ROUTES_FILE) -> RoutePolicy:
+    """단일 TOML 문서에서 ``carrier``의 수집 제외 정책을 읽는다.
+
+    문서가 없거나 형식이 틀리면 fail-closed로 중단한다. 사람이 뺀 노선이 문서
+    오류 때문에 조용히 다시 수집되는 것보다 실행을 멈추고 문서를 고치는 편이
+    안전하다. 한 번 열 때 문서 전체를 검증한다.
     """
     route_path = Path(path)
     try:
@@ -133,51 +176,50 @@ def load_routes(carrier: str, path: Path | str = DEFAULT_ROUTES_FILE) -> list[Ro
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise RouteConfigError(f"노선 문서를 읽을 수 없다: {route_path}: {exc}") from exc
 
-    if document.get("version") != 1:
-        raise RouteConfigError(f"{route_path}: version은 1이어야 한다")
+    if document.get("version") != 2:
+        raise RouteConfigError(f"{route_path}: version은 2여야 한다")
+    if set(document) != {"version", "carriers"}:
+        raise RouteConfigError(f"{route_path}: 최상위에는 version과 carriers만 있어야 한다")
     carriers = document.get("carriers")
     if not isinstance(carriers, dict):
         raise RouteConfigError(f"{route_path}: [carriers]가 없다")
 
-    # 요청한 항공사만 검사하면 다른 항공사 표의 오타가 실행 순서에 따라 뒤늦게
-    # 발견된다. 한 번 열었을 때 문서 전체를 검증해 fail-closed한다.
-    parsed: dict[str, list[Route]] = {}
+    parsed: dict[str, RoutePolicy] = {}
     for configured_carrier, table in carriers.items():
         if not isinstance(configured_carrier, str) or not configured_carrier:
             raise RouteConfigError(f"{route_path}: 항공사 코드가 비었다")
-        if not isinstance(table, dict) or set(table) != {"routes"}:
+        if not isinstance(table, dict) or not set(table) <= _POLICY_KEYS:
             raise RouteConfigError(
-                f"{route_path}: carriers.{configured_carrier}에는 routes만 있어야 한다"
+                f"{route_path}: carriers.{configured_carrier}에는 "
+                f"{sorted(_POLICY_KEYS)}만 쓸 수 있다"
             )
-        values = table["routes"]
-        if not isinstance(values, list) or not values:
-            raise RouteConfigError(
-                f"{route_path}: carriers.{configured_carrier}.routes가 비었거나 배열이 아니다"
-            )
-
-        routes: list[Route] = []
-        seen: set[tuple[str, str]] = set()
-        for index, value in enumerate(values):
-            match = _ROUTE_TEXT.fullmatch(value) if isinstance(value, str) else None
-            if match is None:
+        excluded: set[tuple[str, str]] = set()
+        for index, value in enumerate(
+            _string_list(route_path, configured_carrier, "exclude", table.get("exclude", []))
+        ):
+            match = _ROUTE_TEXT.fullmatch(value)
+            if match is None or match.group(1) == match.group(2):
                 raise RouteConfigError(
-                    f"{route_path}: carriers.{configured_carrier}.routes[{index}]={value!r}; "
-                    "노선은 IATA-IATA 형식이어야 한다"
+                    f"{route_path}: carriers.{configured_carrier}.exclude[{index}]={value!r}; "
+                    "노선은 서로 다른 IATA-IATA 형식이어야 한다"
                 )
-            origin, destination = match.groups()
-            if origin == destination:
+            excluded.add(match.groups())
+        origins = _string_list(
+            route_path, configured_carrier, "exclude_origins",
+            table.get("exclude_origins", []),
+        )
+        for value in origins:
+            if not _IATA_TEXT.fullmatch(value):
                 raise RouteConfigError(
-                    f"{route_path}: {configured_carrier} {value}: 출발지와 도착지가 같다"
+                    f"{route_path}: carriers.{configured_carrier}.exclude_origins={value!r}; "
+                    "IATA 3자리여야 한다"
                 )
-            pair = (origin, destination)
-            if pair in seen:
-                raise RouteConfigError(f"{route_path}: {configured_carrier} {value}가 중복됐다")
-            seen.add(pair)
-            routes.append(Route(configured_carrier, origin, destination))
-        parsed[configured_carrier] = routes
+        parsed[configured_carrier] = RoutePolicy(
+            configured_carrier, frozenset(excluded), frozenset(origins)
+        )
 
     if carrier not in parsed:
-        raise RouteConfigError(f"{route_path}: carriers.{carrier} 노선표가 없다")
+        raise RouteConfigError(f"{route_path}: carriers.{carrier} 표가 없다")
     return parsed[carrier]
 
 
@@ -293,7 +335,8 @@ class PriceObs:
 class CarrierAdapter(Protocol):
     """항공사 1개를 수집하는 방법.
 
-    ``routes``는 중앙 노선 문서만 읽고, ``fetch``는 가격 응답을 받는다.
+    ``routes``는 항공사가 제시한 노선에서 제외 정책을 뺀 수집 대상이고,
+    ``fetch``는 가격 응답을 받는다.
     ``parse``는 반드시 순수함수다.
     """
 
@@ -301,7 +344,7 @@ class CarrierAdapter(Protocol):
     #: parse 로직의 버전. 바꿀 때마다 올린다. 재파싱 결과를 구분하는 축이다.
     parser_version: str
     def routes(self) -> list[Route]:
-        """중앙 문서에서 읽은 수집 대상 노선."""
+        """이번 실행의 수집 대상 노선."""
         ...
 
     def fetch(self, o: str, d: str, trip_type: str, pos: str) -> list[RawCapture]:
@@ -323,6 +366,10 @@ class CarrierAdapter(Protocol):
         ...
 
     # 선택 메서드(``airport_rows``와 같이 Protocol 필수 항목은 아니다).
+    #
+    # ``offered_routes() -> list[Route]``
+    #     항공사 예약 화면/API가 지금 파는 한국→일본 왕복 노선 전체(제외 전).
+    #     러너가 ``route_offer``에 기록하고 직전 조사와 비교한다.
     #
     # ``capture_directions(cap) -> list[tuple[str, str]]``
     #     이 capture 1건이 실제로 덮는 구간 방향. 러너는 :class:`NoServiceError`
@@ -349,8 +396,8 @@ def require_supported(adapter, o: str, d: str, trip_type: str, pos: str, *,
                       pos_values: tuple = ("KOR",)) -> None:
     """수집 범위 밖의 요청을 네트워크 전에 막는다.
 
-    노선 확인은 ``adapter.routes()``로 한다. 중앙 문서에서 사람이 선택한 노선만
-    요청하며, 항공사 UI에 표시됐다는 이유로 자동 추가하지 않는다.
+    노선 확인은 ``adapter.routes()``로 한다. 항공사가 제시한 노선 중 제외 정책에
+    걸리지 않은 것만 요청한다.
     """
     if trip_type not in trip_types:
         raise UnsupportedRequest(
@@ -362,7 +409,7 @@ def require_supported(adapter, o: str, d: str, trip_type: str, pos: str, *,
         )
     if Route(adapter.carrier, o, d) not in set(adapter.routes()):
         raise UnsupportedRequest(
-            f"{label} 중앙 노선 문서에 없는 한국발 일본 노선: {o}->{d}"
+            f"{label} 수집 대상이 아닌 한국발 일본 노선: {o}->{d}"
         )
 
 

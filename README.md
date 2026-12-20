@@ -10,7 +10,7 @@
 |---|---|---|
 | 1 | `raw_capture` | 항공사 응답 **원본**(gzip BLOB) + 요청 URL/본문 + HTTP 상태 + 캡처 시각 + `parser_version` |
 | 2 | `price_obs` | 정규화된 가격 행. append-only. `capture_id`로 원본 역참조 |
-| 3 | `airport` / `route_snapshot` / `fare_override` | 공항 마스터 / 운항 노선 관측 / 뉴스레터 특가 수동 입력(soft delete) |
+| 3 | `airport` / `route_snapshot` / `route_offer` / `fare_override` | 공항 마스터 / 운항 노선 관측 / 항공사 노선표 조사 / 뉴스레터 특가 수동 입력(soft delete) |
 
 원본을 통째로 남기는 이유는 하나다. **파서를 고쳐도 재수집 없이 전체 재파싱할
 수 있어야 한다.** 그래서 `raw_capture`는 불변이고, 재파싱은 원본을 고치는 게
@@ -21,18 +21,19 @@
 | 파일 | 역할 |
 |---|---|
 | `schema.sql` | DDL. append-only/불변을 트리거로, `amount>0`을 CHECK로 강제 |
-| `routes.toml` | 항공사별 수집 대상 노선의 단일 수정 문서 |
+| `routes.toml` | 수집 제외 정책(뺄 노선·출발지) |
 | `ftd/db.py` | SQLite 접근. flock 단일 writer, 원본 gzip 저장/복원 |
-| `ftd/adapter.py` | 중앙 노선 문서 로딩과 어댑터 경계 |
+| `ftd/adapter.py` | 제외 정책 로딩과 어댑터 경계 |
 | `ftd/browser.py` | 어댑터 공용 실제(화면 표시) Chrome 세션, 봇 차단 감지, 페이지 안 요청 |
 | `ftd/jinair_adapter.py` | 진에어 한국발 일본 왕복 달력 수집 |
 | `ftd/jejuair_adapter.py` | 제주항공 메인 예약 UI의 왕복 달력 수집 |
 | `ftd/trinity_adapter.py` | 트리니티항공 한국발 일본 왕복 달력 수집 |
 | `ftd/eastarjet_adapter.py` | 이스타항공 예약 API의 왕복 달력 수집 |
-| `ftd/runner.py` | 중앙 노선 순회, 수집·재파싱, 미운항 카나리아 |
+| `ftd/runner.py` | 노선 조사·변화 기록, 노선 순회 수집·재파싱, 카나리아 |
 | `ftd/itinerary.py` | 다구간·레전드 동선 조합. 순수함수 `search`와 DB 로더 `load_fares` |
 | `ftd/collect_all.py` | 등록된 모든 항공사 어댑터를 순차 실행하는 진입점 |
 | `ftd/web.py` / `ftd/web.html` | 저장된 최신 가격과 여정 조합을 읽기 전용으로 조회하는 FastAPI/화면 |
+| `systemd/` | 매일 새벽 자동 수집 사용자 타이머 |
 
 DB 파일은 `data/ftd.db`다.
 
@@ -41,15 +42,34 @@ DB 파일은 `data/ftd.db`다.
 
 ## 수집 대상 노선
 
-`routes.toml`이 모든 항공사의 가격 수집 대상을 정하는 단일 기준이다. 항공사
-IATA 코드 아래에 `"ICN-KIX"` 형식으로 추가·삭제하면 다음 실행부터 적용된다.
-파일이 없거나 형식·IATA 코드·중복이 잘못되면 수집은 fail-closed로 중단하며,
-항공사 UI의 표시 노선이나 과거 수집 이력으로 자동 폴백하지 않는다.
+수집할 때마다 각 항공사 예약 화면/API에서 지금 파는 한국→일본 왕복 노선을
+읽는다(노선 조사). 수집 대상은 그 노선표에서 `routes.toml`의 제외 정책을 뺀
+것이다. 새 취항지는 다음 실행부터 자동으로 수집되고, 사라진 노선은 빠진다.
 
-제주항공 예약 UI는 2026-09-11 기준 한국발 일본 38개를 표시하지만, CJU 출발
-11개는 경유편이고 서울 직항보다 비싸 수집 대상에서 제외했다. 따라서 현재
-제주항공 설정은 GMP/ICN/PUS 출발 27개다. 공항 이름과 국가는 설정 파일에
-적지 않고 기존 원칙대로 항공사 공항 응답에서만 채운다.
+| 항공사 | 노선 조사 출처 |
+|---|---|
+| 진에어 | 왕복 예약 카드 공항 레이어. 한국 출발지를 하나씩 고르고 도착 레이어의 일본 구획을 읽는다 |
+| 제주항공 | 메인 예약 카드 공항 선택창. 출발지별 일본 탭의 활성·왕복 가능 도착지 |
+| 트리니티 | 메인 화면 `AirportLayerUtil.init` 응답. 홈페이지 판매(HP)·경유 아님 노선 |
+| 이스타 | 예약 API `departureRoute` / `arrivalRoute/{출발지}` |
+
+`routes.toml`(version 2)에는 뺄 것만 적는다.
+
+```toml
+[carriers."7C"]
+exclude_origins = ["CJU"]     # 이 출발지 노선 전부 제외
+exclude = ["ICN-KIX"]         # 노선 하나 제외
+```
+
+제주항공 CJU 출발 노선은 예약 UI에 보이지만 경유편이고 서울 직항보다 비싸
+제외한다(2026-09-11 확인). 문서가 없거나 형식이 틀리면 fail-closed로 중단한다.
+
+조사 결과는 실행마다 `route_offer` 테이블에 쌓인다(같은 `run_id`가 그날의
+노선표, 제외한 노선은 `excluded=1`). 직전 조사와 비교한 새 노선·사라진 노선은
+수집 summary의 `routes_added`/`routes_removed`와 실행 출력에 나온다. 조사에
+실패하면 그 항공사는 중단하고 과거 조사로 폴백하지 않는다. 노선 수가 직전의
+절반 밑으로 떨어지면 화면 구조 변화로 보고 `RouteOfferCanary`로 중단한다. 공항
+이름과 국가는 같은 조사 응답에서만 채운다.
 
 ## 자연키
 
@@ -91,8 +111,8 @@ trip_type, point_of_sale, currency, price_kind
   요청에서 사라지므로 쓰지 않는다.
 * CAPTCHA/Cloudflare 확인 화면이나 HTTP 403/429를 보면 우회·자동
   재시도 없이 `BotChallengeError`로 중단한다.
-* 수집 노선은 `routes.toml`에서 읽는다. DB에 처음 보는 공항이 있을 때만 공항
-  선택 응답에서 그 노선에 필요한 이름·국가를 보충한다.
+* 수집 노선은 공항 선택 레이어 조사에서 정한다. 같은 응답에서 공항 이름·국가도
+  채운다.
 * 노선 1개당 가격 요청은 두 번이다. 진에어 화면도 목적지를 선택하는 순간
   출국일 클릭 전에 두 응답을 모두 미리 받는다.
 
@@ -124,9 +144,8 @@ trip_type, point_of_sale, currency, price_kind
 `searchlowestFareCalendar.json` 응답을 그대로 캡처한다. 브라우저 밖 요청은
 사용하지 않는다.
 
-가격 수집 대상은 `routes.toml`에서 읽는다. 예약 카드의 공항 선택 UI는 DB에
-처음 보는 공항의 이름·국가를 보충할 때만 쓰며, 이때도 문서에 적힌 출발지만
-확인한다.
+가격 수집 대상은 예약 카드의 공항 선택창 조사에서 정하고 CJU 출발은 제외 정책으로
+뺀다. 편도 전용(`onlyOneWay`) 도착지는 조사에서 제외한다.
 
 달력 POST 한 번에는 O→D와 D→O가 함께 들어간다. 응답도 두 방향 행이 섞여
 있으므로 각 행의 origin/destination으로 `RT_OUT`/`RT_IN`을 가른다. 표시 총액은
@@ -159,8 +178,7 @@ capture의 `req_date_from`/`req_date_to`는 루프가 정한 값이 아니라 �
 ## 이스타항공 왕복 어댑터
 
 `EastarJetAdapter`는 화면 표시 Chrome 안에서 새 예약 사이트의 공식 API를
-호출한다. 수집 대상은 `routes.toml`에서 읽고, 출발/도착 공항 응답은 DB에 처음
-보는 공항의 메타데이터를 보충할 때만 쓴다. 이름을 주지 않는 공항 응답에는 이름을 지어 넣지 않는다. 사이트가
+호출한다. 수집 대상은 출발/도착 공항 API 응답의 한국→일본 노선이다. 이름을 주지 않는 공항 응답에는 이름을 지어 넣지 않는다. 사이트가
 "모든 공항"으로 취급하는 `SEL` 같은 광역 코드는 실제 공항 노선에서 제외한다.
 
 달력 `POST /availability/v1/lowFareCalendar` 한 번은 O→D `OUT`과 D→O `IN`을
@@ -232,10 +250,11 @@ fetch  ->  raw 커밋  ->  parse  ->  rows 커밋
 raw를 먼저 커밋해야 파서가 터져도 응답이 남는다. 남아 있으면
 `runner.reparse()`로 재수집 없이 다시 파싱한다.
 
-`adapter.routes()`는 네트워크를 쓰지 않고 `routes.toml`만 읽는다. 설정 오류는
-그대로 중단하며 과거 capture로 폴백하지 않는다. 정상 전체 수집 summary에는
-`routes_from: "config"`가 남고, 호출자가 노선을 직접 넘긴 테스트·수동 실행은
-`routes_from: "caller"`로 구분된다.
+`adapter.offered_routes()`는 항공사 화면/API에서 노선표를 읽고,
+`adapter.routes()`는 거기서 제외 정책을 뺀다. 조사·설정 오류는 그대로 중단하며
+과거 capture로 폴백하지 않는다. 정상 전체 수집 summary에는
+`routes_from: "discovered"`와 `offered`(조사한 노선 수)가 남고, 호출자가 노선을
+직접 넘긴 테스트·수동 실행은 `routes_from: "caller"`로 구분된다.
 
 ## 하드 룰
 
@@ -263,6 +282,24 @@ Enter를 누를 때까지 열린다. 터미널에서는 아래처럼 같은 작�
 ```bash
 .venv/bin/python -m ftd.collect_all
 ```
+
+## 매일 자동 수집
+
+`systemd/flymetothedeal-collect.timer`가 매일 04:00(최대 10분 지연)에 같은
+`bin/collect-all`을 돌린다. Chrome을 화면에 띄우므로 홈서버에 그래픽 세션이
+로그인돼 있어야 한다. 실패하거나 일부 노선이 실패하면 데스크톱 알림을 띄운다.
+노선 조사에서 새로 생기거나 사라진 노선이 있으면(`bin/collect-all`이 출력의
+`새 노선`/`사라진 노선` 줄을 보고) 따로 알림을 띄운다. 수집 대상에는 이미 반영된
+뒤다. 수집 중 Chrome이나 Playwright 드라이버가 죽으면(`BrowserGoneError`) 그
+항공사의 남은 노선은 건너뛰고 다음 항공사로 넘어간다. 그래도 멈추면 2시간
+`TimeoutStartSec`이 끊는다.
+
+```bash
+cp systemd/flymetothedeal-collect.* ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now flymetothedeal-collect.timer
+```
+
+상태와 로그는 `systemctl --user list-timers flymetothedeal-collect.timer`,
+`journalctl --user -u flymetothedeal-collect`로 본다.
 
 진에어 파서는 저장된 실제 왕복 달력 응답 fixture로 검증한다. 테스트 실행 중에는
 라이브 항공사 호출이나 `data/` 아래 실제 DB 적재를 하지 않는다.

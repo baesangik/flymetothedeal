@@ -4,7 +4,7 @@
 --   1) raw_capture : 항공사 응답 원본(gzip BLOB). 파서를 고쳐도 재수집 없이
 --                    전체 재파싱할 수 있어야 하므로 요청/응답을 통째로 남긴다.
 --   2) price_obs   : 정규화된 가격 행. append-only. capture_id로 원본 역참조.
---   3) 마스터      : airport / route_snapshot / fare_override
+--   3) 마스터      : airport / route_snapshot / route_offer / fare_override
 --
 -- 하드 룰
 --   * price_obs, raw_capture에 UPDATE/DELETE 금지 -> 주석이 아니라 트리거로 막는다.
@@ -194,6 +194,38 @@ CREATE TABLE IF NOT EXISTS route_snapshot (
 );
 
 CREATE INDEX IF NOT EXISTS idx_route_snap ON route_snapshot(carrier, origin, destination, observed_at);
+
+-- ===========================================================================
+-- 3층 마스터: route_offer — 항공사가 제시한 노선 조사
+-- ===========================================================================
+-- 수집 실행마다 항공사 예약 화면/API가 파는 한국→일본 왕복 노선 전체를 남긴다.
+-- 같은 run_id 묶음이 그날의 노선표다. 직전 묶음과 비교해 새로 생기거나 사라진
+-- 노선을 알아낸다. excluded=1은 routes.toml 제외 정책에 걸려 수집하지 않은 노선.
+-- 관측이므로 갱신·삭제하지 않는다.
+CREATE TABLE IF NOT EXISTS route_offer (
+    offer_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id      TEXT NOT NULL,
+    observed_at TEXT NOT NULL,
+    carrier     TEXT NOT NULL,
+    origin      TEXT NOT NULL REFERENCES airport(iata),
+    destination TEXT NOT NULL REFERENCES airport(iata),
+    excluded    INTEGER NOT NULL CHECK (excluded IN (0, 1)),
+    UNIQUE (run_id, carrier, origin, destination)
+);
+
+CREATE INDEX IF NOT EXISTS idx_route_offer ON route_offer(carrier, run_id);
+
+CREATE TRIGGER IF NOT EXISTS route_offer_no_update
+BEFORE UPDATE ON route_offer
+BEGIN
+    SELECT RAISE(ABORT, 'route_offer is append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS route_offer_no_delete
+BEFORE DELETE ON route_offer
+BEGIN
+    SELECT RAISE(ABORT, 'route_offer is append-only');
+END;
 
 -- ===========================================================================
 -- 3층 마스터: fare_override — 뉴스레터 특가 수동 입력 (soft delete)

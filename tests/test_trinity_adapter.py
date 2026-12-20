@@ -241,6 +241,9 @@ def test_out_of_scope_requests_stop_before_browser(trip_type, pos, tmp_path):
 
 
 class _SavedRoundTrip(TrinityAirwaysAdapter):
+    def offered_routes(self):
+        return self.routes()
+
     def routes(self):
         return [Route("TW", "ICN", "KIX")]
 
@@ -325,3 +328,25 @@ def test_real_route_sale_ending_before_japan_sale_end_is_accepted():
         assert dates[0] == "2026-12-20"
         assert dates[-1] == "2027-10-18"
         assert len(dates) == 303
+
+
+# --- 노선 조사 ---------------------------------------------------------------
+
+#: 2026-12-19 메인 화면 ``AirportLayerUtil.init`` 응답 그대로.
+AIRPORT_CONFIG = RAW / "trinity_airport_config_20261220.json"
+
+
+def test_real_airport_config_gives_direct_korea_japan_routes():
+    from datetime import date
+
+    from ftd.trinity_adapter import offered_from_config
+
+    config = json.loads(AIRPORT_CONFIG.read_text())
+    routes, airports, horizon = offered_from_config(config)
+    texts = {f"{r.origin}-{r.destination}" for r in routes}
+
+    assert len(routes) == 22
+    assert {"ICN-NGO", "ICN-UKB", "PUS-HND", "TAE-CTS"} <= texts
+    assert all(airports[r.origin]["country"] == "KR" for r in routes)
+    assert all(airports[r.destination]["country"] == "JP" for r in routes)
+    assert horizon == date(2027, 10, 31)

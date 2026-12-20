@@ -260,6 +260,44 @@ def insert_price_obs(conn: sqlite3.Connection, capture_id: str, observed_at: str
 # ---------------------------------------------------------------------------
 
 
+def insert_route_offer(conn: sqlite3.Connection, run_id: str, observed_at: str,
+                       carrier: str, offered: list, excluded: set) -> None:
+    """한 실행에서 조사한 항공사 노선표를 남긴다(``excluded``는 (o, d) 집합)."""
+    conn.execute("BEGIN")
+    try:
+        conn.executemany(
+            """
+            INSERT INTO route_offer (run_id, observed_at, carrier, origin, destination, excluded)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (run_id, observed_at, carrier, r.origin, r.destination,
+                 int((r.origin, r.destination) in excluded))
+                for r in offered
+            ],
+        )
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+
+
+def last_route_offer(conn: sqlite3.Connection, carrier: str) -> set[tuple[str, str]] | None:
+    """직전 조사의 노선 집합. 조사 이력이 없으면 None."""
+    row = conn.execute(
+        "SELECT run_id FROM route_offer WHERE carrier = ? ORDER BY offer_id DESC LIMIT 1",
+        (carrier,),
+    ).fetchone()
+    if row is None:
+        return None
+    return {
+        (r[0], r[1]) for r in conn.execute(
+            "SELECT origin, destination FROM route_offer WHERE carrier = ? AND run_id = ?",
+            (carrier, row[0]),
+        )
+    }
+
+
 def insert_route_snapshot(conn: sqlite3.Connection, capture_id: str, observed_at: str,
                           carrier: str, origin: str, destination: str,
                           rows: list[PriceObs], extras: str | None = None) -> int:

@@ -160,6 +160,9 @@ def test_out_of_scope_requests_stop_before_browser(trip_type, pos, tmp_path):
 class _SavedRoundTrip(JinAirAdapter):
     """네트워크 대신 위의 실제 저장 응답을 넘기는 러너 배선용 어댑터."""
 
+    def offered_routes(self):
+        return self.routes()
+
     def routes(self):
         return [Route("LJ", "ICN", "KIX")]
 
@@ -187,3 +190,24 @@ def test_runner_stores_both_real_directional_captures(conn):
         ("ICN", "KIX", 180, 176),
         ("KIX", "ICN", 180, 178),
     ]
+
+
+# --- 노선 조사 ---------------------------------------------------------------
+
+#: 2026-12-19 공항 선택 레이어에서 읽은 한국 출발지와 출발지별 일본 도착지.
+LAYERS = RAW / "jinair_layers_20261220.json"
+
+
+def test_real_layers_give_korea_japan_routes():
+    from ftd.jinair_adapter import offered_from_layers
+
+    layers = json.loads(LAYERS.read_text())
+    routes, airports = offered_from_layers(layers["korean"], layers["japan_by_origin"])
+
+    texts = {f"{r.origin}-{r.destination}" for r in routes}
+    # 2026-09-11부터 손으로 관리하던 노선표 18개와 같다.
+    assert len(routes) == 18
+    assert {"ICN-KIX", "ICN-UKB", "PUS-SHI", "PUS-CTS"} <= texts
+    assert {r.carrier for r in routes} == {"LJ"}
+    assert airports["ICN"]["country"] == "KR" and airports["KIX"]["country"] == "JP"
+    assert all(airports[code]["name"] for code in airports)

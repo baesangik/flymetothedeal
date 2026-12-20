@@ -7,8 +7,17 @@ cd "$project_dir" || exit 1
 mkdir -p data/logs
 log_file="data/logs/collect_$(date -u +%Y%m).log"
 
-.venv/bin/python -m ftd.collect_all 2>&1 | tee -a "$log_file"
+run_out=$(mktemp)
+trap 'rm -f "$run_out"' EXIT
+.venv/bin/python -m ftd.collect_all 2>&1 | tee -a "$log_file" "$run_out"
 collect_rc=${PIPESTATUS[0]}
+
+# 노선 조사에서 새로 생기거나 사라진 노선이 있으면 데스크톱 알림으로 알린다.
+# 수집 대상에는 이미 자동 반영됐고, 알림은 사람이 알아 두라는 용도다.
+route_changes=$(grep -E '^  (새 노선|사라진 노선) ' "$run_out")
+if [[ -n "$route_changes" ]] && command -v notify-send >/dev/null; then
+    notify-send "Fly Me to the Deal: 노선 변화" "$route_changes" || true
+fi
 
 printf '\n종료 코드: %s\n로그: %s/%s\n' "$collect_rc" "$project_dir" "$log_file"
 if [[ -t 0 ]]; then

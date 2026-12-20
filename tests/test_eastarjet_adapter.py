@@ -185,6 +185,9 @@ def test_out_of_scope_requests_stop_before_browser(trip_type, pos, tmp_path):
 
 
 class _SavedRoundTrip(EastarJetAdapter):
+    def offered_routes(self):
+        return self.routes()
+
     def routes(self):
         return [Route("ZE", "ICN", "KIX")]
 
@@ -238,3 +241,33 @@ def test_runner_skips_empty_fare_window_but_keeps_its_raw(conn):
     assert conn.execute("SELECT count(*) FROM raw_capture").fetchone()[0] == 2
     assert conn.execute("SELECT count(*) FROM price_obs").fetchone()[0] == 162
     assert conn.execute("SELECT count(*) FROM route_snapshot").fetchone()[0] == 2
+
+
+# --- 노선 조사 ---------------------------------------------------------------
+
+#: 2026-12-19 공식 예약 API departureRoute / arrivalRoute/{출발지} 응답.
+ROUTE_LISTS = RAW / "eastarjet_routes_20261220.json"
+
+
+def test_real_route_api_gives_korea_japan_routes():
+    from ftd.eastarjet_adapter import (
+        EastarJetAdapter as Adapter,
+        korean_origins,
+        offered_from_records,
+    )
+
+    payloads = json.loads(ROUTE_LISTS.read_text())
+    departures = Adapter._route_records(payloads["departureRoute"], label="출발 공항")
+    origins = korean_origins(departures)
+    assert "SEL" not in origins
+    arrivals = {
+        origin: Adapter._route_records(payloads["arrivalRoute"][origin], label=origin)
+        for origin in origins
+    }
+    routes, airports = offered_from_records(arrivals)
+    texts = {f"{r.origin}-{r.destination}" for r in routes}
+
+    assert len(routes) == 12
+    assert {"ICN-TKS", "PUS-KMJ", "PUS-OKA"} <= texts
+    # 공항 이름은 응답 필드로 확인한 적이 없어 넣지 않는다.
+    assert all(set(row) == {"iata", "country"} for row in airports.values())

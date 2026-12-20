@@ -82,6 +82,7 @@ from ftd.adapter import (
     ParseError,
     PriceObs,
     RawCapture,
+    Route,
     assert_parsable,
     capture_fields,
     require_supported,
@@ -151,6 +152,38 @@ def _calendar_search_months(today: date, days: int = CALENDAR_DAYS) -> list[date
             break
         search_month = _add_months(search_month, 1)
     return months
+
+
+def korean_departures(departures: list[dict]) -> list[dict]:
+    """출발 공항 선택지 중 활성 한국 개별 공항. ``서울(모든 공항)`` 같은 광역은 뺀다."""
+    return [
+        row for row in departures
+        if row["enabled"]
+        and row["country"] == "KR"
+        and "모든 공항" not in (row["name"] or "")
+    ]
+
+
+def offered_from_stations(departures: list[dict], arrivals_by_origin: dict[str, list[dict]],
+                          carrier: str = "7C") -> tuple[list[Route], dict]:
+    """공항 선택창 DOM 행에서 한국→일본 왕복 노선을 뽑는다(순수함수).
+
+    편도 전용(``onlyOneWay``) 도착지와 비활성 버튼은 뺀다.
+    """
+    origin_rows = {row["code"]: row for row in korean_departures(departures)}
+    routes: list[Route] = []
+    airports: dict[str, dict] = {}
+    for origin, arrivals in sorted(arrivals_by_origin.items()):
+        origin_row = origin_rows.get(origin)
+        if origin_row is None:
+            raise AdapterError(f"제주항공 출발지 {origin}가 한국 출발 공항 목록에 없다")
+        for row in arrivals:
+            if not row["enabled"] or row["country"] != "JP" or row["onlyOneWay"] == "true":
+                continue
+            routes.append(Route(carrier, origin, row["code"]))
+            airports[origin] = {"iata": origin, "name": origin_row["name"], "country": "KR"}
+            airports[row["code"]] = {"iata": row["code"], "name": row["name"], "country": "JP"}
+    return routes, airports
 
 
 class JejuAirAdapter(ChromeAdapter):
@@ -266,60 +299,26 @@ class JejuAirAdapter(ChromeAdapter):
     # 공항 메타데이터
     # ------------------------------------------------------------------
 
-    def _load_airport_rows(self) -> None:
-        """메인 왕복 예약 카드의 응답에서 공항 메타데이터를 읽는다.
+    def _discover_offered_routes(self) -> list[Route]:
+        """메인 왕복 예약 카드의 공항 선택창에서 한국→일본 노선을 읽는다.
 
-        ``서울(모든 공항)`` 같은 광역 선택지는 제외한다. 편도 전용으로 표시된
-        도착지도 제외한다. 수집 대상 노선 자체는 중앙 문서에서 읽는다.
+        한국 출발지를 하나씩 눌러 일본 탭의 도착지를 읽는다. 가격 요청은 없다.
         """
-        configured = self.routes()
-        destinations_by_origin: dict[str, set[str]] = {}
-        for route in configured:
-            destinations_by_origin.setdefault(route.origin, set()).add(route.destination)
-
         page = self._ensure_page()
         departures = self._station_rows(self._open_departure_layer(page))
-        korean_by_code = {
-            row["code"]: row
-            for row in departures
-            if row["enabled"]
-            and row["country"] == "KR"
-            and "모든 공항" not in (row["name"] or "")
-        }
         self._close_station_layer(page)
-
-        for origin, wanted_destinations in destinations_by_origin.items():
-            origin_row = korean_by_code.get(origin)
-            if origin_row is None:
-                raise AdapterError(f"제주항공 공항 응답에 중앙 노선의 출발지 {origin}이 없다")
+        arrivals_by_origin: dict[str, list[dict]] = {}
+        for origin in korean_departures(departures):
             self._open_departure_layer(page)
-            self._click_station(page, "DEP", origin)
+            self._click_station(page, "DEP", origin["code"])
             japan_buttons = self._open_japan_arrivals(page)
-            if japan_buttons.count() == 0:
-                self._close_station_layer(page)
-                continue
-            arrivals = self._station_rows(japan_buttons)
-            japan = [
-                row for row in arrivals
-                if row["enabled"]
-                and row["country"] == "JP"
-                and row["onlyOneWay"] != "true"
-            ]
-            japan_by_code = {row["code"]: row for row in japan}
-            self._airport_rows[origin] = {
-                "iata": origin, "name": origin_row["name"], "country": "KR"
-            }
-            for destination in wanted_destinations:
-                row = japan_by_code.get(destination)
-                if row is None:
-                    raise AdapterError(
-                        f"제주항공 공항 응답에 중앙 노선 {origin}->{destination}의 "
-                        "활성 왕복 도착지가 없다"
-                    )
-                self._airport_rows[destination] = {
-                    "iata": destination, "name": row["name"], "country": "JP"
-                }
+            arrivals_by_origin[origin["code"]] = (
+                self._station_rows(japan_buttons) if japan_buttons.count() else []
+            )
             self._close_station_layer(page)
+        routes, airports = offered_from_stations(departures, arrivals_by_origin, self.carrier)
+        self._airport_rows.update(airports)
+        return routes
 
     # ------------------------------------------------------------------
     # 달력 fetch

@@ -1,0 +1,11 @@
+# 매일 새벽 4시 전체 수집. 꺼져 있다 켜지면 놓친 회차를 한 번 돌린다.
+[Unit]
+Description=flymetothedeal 매일 수집 타이머
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

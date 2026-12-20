@@ -428,6 +428,9 @@ def test_out_of_scope_requests_stop_before_browser(trip_type, pos, tmp_path):
 class _SavedRoundTrip(JejuAirAdapter):
     """네트워크 대신 위 실제 응답 하나를 넘기는 러너 배선용 어댑터."""
 
+    def offered_routes(self):
+        return self.routes()
+
     def routes(self):
         return [Route("7C", "ICN", "KIX")]
 
@@ -501,3 +504,28 @@ def test_one_no_service_month_does_not_hide_later_operating_month(conn):
     assert summary["ok"] == 1
     assert summary["no_service"] == 0
     assert summary["rows"] == 110
+
+
+# --- 노선 조사 ---------------------------------------------------------------
+
+#: 2026-12-19 메인 예약 카드 공항 선택창의 DOM 행(출발지, 출발지별 일본 도착지).
+STATIONS = RAW / "jejuair_stations_20261220.json"
+
+
+def test_real_station_rows_give_korea_japan_routes():
+    from ftd.adapter import load_route_policy
+    from ftd.jejuair_adapter import offered_from_stations
+
+    rows = json.loads(STATIONS.read_text())
+    routes, airports = offered_from_stations(rows["departures"], rows["arrivals_by_origin"])
+    texts = {f"{r.origin}-{r.destination}" for r in routes}
+
+    assert len(routes) == 45
+    # 광역 선택지 "서울(모든 공항)"은 출발지가 아니다.
+    assert all(r.origin != "SEL" for r in routes)
+    assert {"ICN-SDJ", "PUS-HKD", "PUS-SDJ", "CJU-KIX"} <= texts
+
+    collected = load_route_policy("7C").apply(routes)
+    assert len(collected) == 31
+    assert all(r.origin != "CJU" for r in collected)
+    assert airports["SDJ"]["country"] == "JP"

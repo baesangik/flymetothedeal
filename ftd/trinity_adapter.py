@@ -50,6 +50,7 @@ from ftd.adapter import (
     ParseError,
     PriceObs,
     RawCapture,
+    Route,
     assert_parsable,
     capture_fields,
     require_supported,
@@ -94,6 +95,60 @@ def _integer_amount(value: str, *, label: str) -> int:
             f"트리니티 {label}={value!r} (통화 최소 단위 정수가 아니다)"
         )
     return int(amount)
+
+
+def offered_from_config(config: dict, carrier: str = "TW") -> tuple[list[Route], dict, date]:
+    """``AirportLayerUtil.init`` 응답에서 한국→일본 노선을 뽑는다(순수함수).
+
+    홈페이지(HP)에서 팔고(tripDiv에 OW) 경유(transitFltYn)가 아닌 노선만 남긴다.
+    tripDiv에는 RT 값이 없다(2026-12-20 실측 909행: "OW" 또는 "MC|OW").
+    출발지는 ``SKR``(한국), 도착지는 ``JAP``(일본) 공항 목록에 있어야 한다.
+    """
+    try:
+        data = config["data"]
+        departures = json.loads(data["deptAirportInfo"])
+        arrivals = json.loads(data["arriAirportInfo"])
+        horizon = json.loads(data["contiFareSearchAvailDateList"])["JAP"]
+    except (KeyError, TypeError, json.JSONDecodeError) as exc:
+        raise AdapterError("트리니티 공항/노선 초기화 구조가 바뀌었다") from exc
+    if not isinstance(departures, dict) or not isinstance(arrivals, dict):
+        raise AdapterError("트리니티 공항/노선 목록이 객체가 아니다")
+
+    try:
+        korean = {item["deptAirportCode"] for item in departures["SKR"]}
+        japanese = {item["deptAirportCode"] for item in departures["JAP"]}
+    except (KeyError, TypeError) as exc:
+        raise AdapterError("트리니티 한일 공항 목록 구조가 바뀌었다") from exc
+
+    records: list[dict] = []
+    try:
+        for continent in arrivals.values():
+            for route_rows in continent.values():
+                records.extend(route_rows)
+    except (AttributeError, TypeError) as exc:
+        raise AdapterError("트리니티 도착 노선 목록 구조가 바뀌었다") from exc
+
+    routes: list[Route] = []
+    airports: dict[str, dict] = {}
+    for item in records:
+        if not isinstance(item, dict):
+            raise AdapterError("트리니티 도착 노선 행이 객체가 아니다")
+        o, d = item.get("deptAirportCode"), item.get("arriAirportCode")
+        if o not in korean or d not in japanese:
+            continue
+        sites = str(item.get("siteDiv", "")).split("|")
+        trips = str(item.get("tripDiv", "")).split("|")
+        if "HP" not in sites or "OW" not in trips or item.get("transitFltYn") != "N":
+            continue
+        o_name, d_name = item.get("deptAirportName"), item.get("arriAirportName")
+        if not o_name or not d_name:
+            raise AdapterError(f"트리니티 노선 {o}->{d}에 공항 이름이 없다")
+        route = Route(carrier, o, d)
+        if route not in routes:
+            routes.append(route)
+        airports[o] = {"iata": o, "name": o_name, "country": "KR"}
+        airports[d] = {"iata": d, "name": d_name, "country": "JP"}
+    return routes, airports, _compact_date(horizon, label="판매 종료일")
 
 
 class TrinityAirwaysAdapter(ChromeAdapter):
@@ -143,73 +198,13 @@ class TrinityAirwaysAdapter(ChromeAdapter):
             raise AdapterError("AirportLayerUtil 초기화 응답이 성공이 아니다")
         return config
 
-    def _load_airport_rows(self) -> None:
-        """페이지 초기화 응답에서 공항 메타데이터와 판매 종료일을 읽는다.
-
-        수집 대상 노선 자체는 중앙 문서에서 읽는다.
-        """
+    def _discover_offered_routes(self) -> list[Route]:
+        """페이지 초기화 응답에서 한국→일본 직항 왕복 노선과 공항, 판매 종료일을 읽는다."""
         config = self._airport_config(self._ensure_page())
-        try:
-            data = config["data"]
-            departures = json.loads(data["deptAirportInfo"])
-            arrivals = json.loads(data["arriAirportInfo"])
-            horizon = json.loads(data["contiFareSearchAvailDateList"])["JAP"]
-        except (KeyError, TypeError, json.JSONDecodeError) as exc:
-            raise AdapterError("트리니티 공항/노선 초기화 구조가 바뀌었다") from exc
-        if not isinstance(departures, dict) or not isinstance(arrivals, dict):
-            raise AdapterError("트리니티 공항/노선 목록이 객체가 아니다")
-
-        try:
-            korean = {item["deptAirportCode"] for item in departures["SKR"]}
-            japanese = {item["deptAirportCode"] for item in departures["JAP"]}
-        except (KeyError, TypeError) as exc:
-            raise AdapterError("트리니티 한일 공항 목록 구조가 바뀌었다") from exc
-
-        records: list[dict] = []
-        try:
-            for continent in arrivals.values():
-                for route_rows in continent.values():
-                    records.extend(route_rows)
-        except (AttributeError, TypeError) as exc:
-            raise AdapterError("트리니티 도착 노선 목록 구조가 바뀌었다") from exc
-
-        direct_hp: dict[tuple[str, str], dict] = {}
-        for item in records:
-            if not isinstance(item, dict):
-                raise AdapterError("트리니티 도착 노선 행이 객체가 아니다")
-            sites = str(item.get("siteDiv", "")).split("|")
-            trips = str(item.get("tripDiv", "")).split("|")
-            if (
-                "HP" in sites
-                and "OW" in trips
-                and item.get("transitFltYn") == "N"
-            ):
-                key = (item.get("deptAirportCode"), item.get("arriAirportCode"))
-                if not all(isinstance(code, str) for code in key):
-                    raise AdapterError("트리니티 도착 노선 공항 코드가 없다")
-                direct_hp[key] = item
-
-        for route in self.routes():
-            o, d = route.origin, route.destination
-            item = direct_hp.get((o, d))
-            if o not in korean or d not in japanese or item is None:
-                raise AdapterError(
-                    f"트리니티 공항 응답에 중앙 노선 {o}->{d}의 공항 정보가 없다"
-                )
-            self._airport_rows[o] = {
-                "iata": o,
-                "name": item.get("deptAirportName"),
-                "country": "KR",
-            }
-            self._airport_rows[d] = {
-                "iata": d,
-                "name": item.get("arriAirportName"),
-                "country": "JP",
-            }
-        if any(not row["name"] for row in self._airport_rows.values()):
-            raise AdapterError("트리니티 노선 데이터에 공항 이름이 없다")
-
-        self._japan_date_to = _compact_date(horizon, label="판매 종료일")
+        routes, airports, horizon = offered_from_config(config, self.carrier)
+        self._airport_rows.update(airports)
+        self._japan_date_to = horizon
+        return routes
 
     def _load_japan_date_to(self, page: Page) -> None:
         """페이지 초기화 응답에서 일본 노선의 판매 종료일만 읽는다."""

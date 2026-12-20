@@ -44,6 +44,7 @@ from ftd.adapter import (
     ParseError,
     PriceObs,
     RawCapture,
+    Route,
     assert_parsable,
     capture_fields,
     looks_like_challenge,
@@ -101,6 +102,34 @@ def _calendar_windows(today: date, days: int = CALENDAR_DAYS) -> list[tuple[date
         windows.append((start, end))
         start = end + timedelta(days=1)
     return windows
+
+
+def korean_origins(departures: list[dict]) -> list[str]:
+    """출발 공항 목록에서 한국 개별 공항만 고른다(광역 코드 제외)."""
+    return sorted(
+        item["stationCode"]
+        for item in departures
+        if item["countryCode"] == "KR" and item["stationCode"] not in AGGREGATE_STATIONS
+    )
+
+
+def offered_from_records(arrivals_by_origin: dict[str, list[dict]],
+                         carrier: str = "ZE") -> tuple[list[Route], dict]:
+    """출발지별 도착 공항 목록에서 일본행 노선을 뽑는다(순수함수).
+
+    공항 이름은 응답 필드로 확인한 적이 없어서 채우지 않는다(NULL).
+    """
+    routes: list[Route] = []
+    airports: dict[str, dict] = {}
+    for origin, arrivals in sorted(arrivals_by_origin.items()):
+        for item in arrivals:
+            destination = item["stationCode"]
+            if item["countryCode"] != "JP" or destination in AGGREGATE_STATIONS:
+                continue
+            routes.append(Route(carrier, origin, destination))
+            airports[origin] = {"iata": origin, "country": "KR"}
+            airports[destination] = {"iata": destination, "country": "JP"}
+    return routes, airports
 
 
 class EastarJetAdapter(ChromeAdapter):
@@ -220,61 +249,26 @@ class EastarJetAdapter(ChromeAdapter):
                 )
         return records
 
-    def _load_airport_rows(self) -> None:
-        """공식 예약 API 응답에서 공항 메타데이터를 읽는다.
-
-        수집 대상 노선 자체는 중앙 문서에서 읽는다.
-        """
-        configured = self.routes()
-        destinations_by_origin: dict[str, set[str]] = {}
-        for route in configured:
-            destinations_by_origin.setdefault(route.origin, set()).add(route.destination)
-
+    def _discover_offered_routes(self) -> list[Route]:
+        """공식 예약 API의 출발/도착 공항 목록에서 한국→일본 노선을 읽는다."""
         page = self._ensure_page()
         self._ensure_api_session(page)
         departures = self._route_records(
             self._browser_get(page, DEPARTURE_ROUTE_URL, label="출발 공항"),
             label="출발 공항",
         )
-        korean_by_code = {
-            item["stationCode"]: item
-            for item in departures
-            if item["countryCode"] == "KR"
-            and item["stationCode"] not in AGGREGATE_STATIONS
-        }
-
-        for origin, wanted_destinations in destinations_by_origin.items():
-            origin_item = korean_by_code.get(origin)
-            if origin_item is None:
-                raise AdapterError(f"이스타항공 공항 응답에 중앙 노선의 출발지 {origin}이 없다")
-            arrivals = self._route_records(
+        arrivals_by_origin = {}
+        for origin in korean_origins(departures):
+            arrivals_by_origin[origin] = self._route_records(
                 self._browser_get(
                     page, f"{ARRIVAL_ROUTE_ROOT}/{origin}",
                     label=f"{origin} 도착 공항",
                 ),
                 label=f"{origin} 도착 공항",
             )
-            japan_by_code = {
-                item["stationCode"]: item
-                for item in arrivals
-                if item["countryCode"] == "JP"
-                and item["stationCode"] not in AGGREGATE_STATIONS
-            }
-            self._airport_rows[origin] = {
-                "iata": origin,
-                "country": origin_item["countryCode"],
-            }
-            for destination in wanted_destinations:
-                item = japan_by_code.get(destination)
-                if item is None:
-                    raise AdapterError(
-                        f"이스타항공 공항 응답에 중앙 노선 {origin}->{destination}의 "
-                        "도착지가 없다"
-                    )
-                self._airport_rows[destination] = {
-                    "iata": destination,
-                    "country": item["countryCode"],
-                }
+        routes, airports = offered_from_records(arrivals_by_origin, self.carrier)
+        self._airport_rows.update(airports)
+        return routes
 
     # ------------------------------------------------------------------
     # 달력 fetch

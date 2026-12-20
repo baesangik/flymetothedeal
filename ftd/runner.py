@@ -22,12 +22,14 @@ from dataclasses import dataclass, field
 from ftd import db
 from ftd.adapter import (
     AdapterError,
+    BrowserGoneError,
     CarrierAdapter,
     NoFareError,
     NoServiceError,
     ParseError,
     RawCapture,
     Route,
+    utc_now,
 )
 log = logging.getLogger("ftd.runner")
 
@@ -41,8 +43,29 @@ MAX_NO_SERVICE_RATIO = 0.2
 #: 비율을 보기 전에 최소 이만큼은 관측한다(노선 2개짜리 실행에서 오발동 방지).
 NO_SERVICE_MIN_SAMPLE = 5
 
+#: 노선 조사 카나리아: 항공사가 제시한 노선 수가 직전 조사의 이 비율 밑으로
+#: 떨어지면 중단한다. 노선이 한꺼번에 반 넘게 없어지는 건 단항이 아니라 화면
+#: 구조가 바뀌어 우리가 못 읽은 것일 가능성이 높다.
+MIN_OFFER_RATIO = 0.5
+
 class NoServiceCanary(RuntimeError):
     """미운항 판정이 너무 많다. 수집을 중단한다."""
+
+
+class RouteOfferCanary(RuntimeError):
+    """노선 조사 결과가 직전보다 너무 많이 줄었다. 수집을 중단한다."""
+
+
+@dataclass
+class RouteDiscovery:
+    """이번 실행의 수집 대상과 직전 노선 조사 대비 변화."""
+
+    routes: list[Route]
+    source: str
+    offered: list[Route] = field(default_factory=list)
+    added: list[str] = field(default_factory=list)
+    removed: list[str] = field(default_factory=list)
+    first_survey: bool = False
 
 
 @dataclass
@@ -189,16 +212,53 @@ def collect_route(conn: sqlite3.Connection, adapter: CarrierAdapter, run_id: str
     return res
 
 
-def discover_routes(conn: sqlite3.Connection,
-                    adapter: CarrierAdapter) -> tuple[list[Route], str]:
-    """수집할 노선 목록과 그 출처를 정한다.
+def _route_text(pair: tuple[str, str]) -> str:
+    return f"{pair[0]}-{pair[1]}"
 
-    어댑터의 ``routes``는 중앙 노선 문서만 읽는다. 문서 오류 때 최근 수집 이력이나
-    항공사 표시 노선으로 폴백하면 사람이 제외한 노선이 되살아날 수 있으므로 그대로
-    실패시킨다. ``conn``은 기존 호출 계약을 유지하기 위해 받는다.
+
+def discover_routes(conn: sqlite3.Connection, adapter: CarrierAdapter) -> RouteDiscovery:
+    """항공사가 지금 파는 노선을 조사해 이번 수집 대상을 정한다.
+
+    ``adapter.offered_routes()``가 있으면 그 노선표에서 ``adapter.routes()``(제외
+    정책 적용 결과)를 수집한다. 직전 조사와 비교해 생기거나 사라진 노선을
+    돌려준다. 조사에 실패하면 과거 이력으로 폴백하지 않고 그대로 실패한다.
+    노선 수가 직전의 :data:`MIN_OFFER_RATIO` 밑으로 줄면
+    :class:`RouteOfferCanary`로 중단한다.
+
+    기록(``route_offer``)은 하지 않는다. 공항 마스터가 채워진 뒤
+    :func:`record_route_offer`로 남긴다.
     """
-    del conn
-    return list(adapter.routes()), "config"
+    offered_routes = getattr(adapter, "offered_routes", None)
+    if not callable(offered_routes):
+        return RouteDiscovery(list(adapter.routes()), "adapter")
+
+    offered = list(offered_routes())
+    routes = list(adapter.routes())
+    current = {(r.origin, r.destination) for r in offered}
+    previous = db.last_route_offer(conn, adapter.carrier)
+    if previous is None:
+        return RouteDiscovery(routes, "discovered", offered, first_survey=True)
+    if len(current) < len(previous) * MIN_OFFER_RATIO:
+        raise RouteOfferCanary(
+            f"{adapter.carrier} 노선 조사 결과 {len(current)}개가 직전 {len(previous)}개의 "
+            f"{MIN_OFFER_RATIO:.0%} 미만이다. 화면 구조가 바뀌었을 가능성이 높다. 중단한다."
+        )
+    return RouteDiscovery(
+        routes, "discovered", offered,
+        added=[_route_text(p) for p in sorted(current - previous)],
+        removed=[_route_text(p) for p in sorted(previous - current)],
+    )
+
+
+def record_route_offer(conn: sqlite3.Connection, run_id: str, carrier: str,
+                       discovery: RouteDiscovery) -> None:
+    if not discovery.offered:
+        return
+    collected = {(r.origin, r.destination) for r in discovery.routes}
+    excluded = {
+        (r.origin, r.destination) for r in discovery.offered
+    } - collected
+    db.insert_route_offer(conn, run_id, utc_now(), carrier, discovery.offered, excluded)
 
 
 def collect(conn: sqlite3.Connection, adapter: CarrierAdapter, routes=None,
@@ -206,14 +266,24 @@ def collect(conn: sqlite3.Connection, adapter: CarrierAdapter, routes=None,
             spacing: float = REQUEST_SPACING_S) -> dict:
     """어댑터의 노선을 순회 수집한다."""
     if routes is not None:
-        routes, routes_from = list(routes), "caller"
+        discovery = RouteDiscovery(list(routes), "caller")
     else:
-        routes, routes_from = discover_routes(conn, adapter)
+        discovery = discover_routes(conn, adapter)
+    routes, routes_from = discovery.routes, discovery.source
+    if discovery.first_survey:
+        log.info("%s 첫 노선 조사: %d개 노선(수집 %d개)", adapter.carrier,
+                 len(discovery.offered), len(routes))
+    for text in discovery.added:
+        log.info("%s 새 노선: %s", adapter.carrier, text)
+    for text in discovery.removed:
+        log.info("%s 사라진 노선: %s", adapter.carrier, text)
 
-    # 중앙 문서에는 노선 코드만 둔다. 공항 이름/국가는 계속 항공사 응답으로만
-    # 채운다. 이미 아는 공항이면 매 실행마다 노선 UI/API를 다시 훑지 않는다.
+    # 공항 이름/국가는 항공사 응답으로만 채운다. 조사한 노선표 전체의 공항이
+    # 마스터에 있어야 route_offer를 남길 수 있다(FK).
     required_airports = {
-        code for route in routes for code in (route.origin, route.destination)
+        code
+        for route in (discovery.offered or routes)
+        for code in (route.origin, route.destination)
     }
     missing_airports = required_airports - db.known_airports(conn)
     if missing_airports:
@@ -231,7 +301,10 @@ def collect(conn: sqlite3.Connection, adapter: CarrierAdapter, routes=None,
                 f"{sorted(still_missing)}"
             )
     run_id = db.new_id()
+    record_route_offer(conn, run_id, adapter.carrier, discovery)
     summary = {"run_id": run_id, "routes": len(routes), "routes_from": routes_from,
+               "offered": len(discovery.offered),
+               "routes_added": discovery.added, "routes_removed": discovery.removed,
                "ok": 0, "no_fare": 0, "no_service": 0,
                "no_body": 0, "failed": 0, "no_fare_captures": 0,
                "captures": 0, "rows": 0, "aborted": False, "failed_routes": []}
@@ -240,6 +313,9 @@ def collect(conn: sqlite3.Connection, adapter: CarrierAdapter, routes=None,
         try:
             res = collect_route(conn, adapter, run_id, route.origin, route.destination,
                                 trip_type, pos)
+        except BrowserGoneError:
+            summary["aborted"] = True
+            raise
         except Exception as exc:
             # 노선 하나의 fail-closed 실패가 나머지 노선까지 끌고 내려가지 않게
             # 여기서 잡는다. raw는 이미 커밋돼 있고(collect_route 1단계),
@@ -262,6 +338,18 @@ def collect(conn: sqlite3.Connection, adapter: CarrierAdapter, routes=None,
             "NO_SERVICE": "no_service", "NO_BODY": "no_body",
             "FAILED": "failed",
         }[res.status]] += 1
+
+        # 브라우저를 잃었으면 남은 노선을 돌지 않는다. 죽은 연결에 다음 요청을
+        # 보내면 예외 없이 멈출 수 있다. 원격 호출 없는 로컬 상태 검사다.
+        browser_gone = getattr(adapter, "browser_gone", None)
+        reason = browser_gone() if browser_gone is not None else None
+        if reason:
+            summary["aborted"] = True
+            raise BrowserGoneError(
+                f"{adapter.carrier} {route.origin}->{route.destination} 수집 중 "
+                f"브라우저를 잃었다({reason}). 남은 {len(routes) - i - 1}개 노선은 "
+                "이번 실행에서 빼고 이 항공사를 중단한다."
+            )
 
         seen = i + 1
         ratio = summary["no_service"] / seen

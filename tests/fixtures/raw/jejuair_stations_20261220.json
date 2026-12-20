@@ -1,0 +1,389 @@
+{
+ "observed_at": "2026-12-19T18:18Z",
+ "departures": [
+  {
+   "code": "SEL",
+   "name": "서울(모든 공항)",
+   "country": "KR",
+   "onlyOneWay": "undefined",
+   "enabled": true
+  },
+  {
+   "code": "ICN",
+   "name": "서울(인천)",
+   "country": "KR",
+   "onlyOneWay": "undefined",
+   "enabled": true
+  },
+  {
+   "code": "GMP",
+   "name": "서울(김포)",
+   "country": "KR",
+   "onlyOneWay": "undefined",
+   "enabled": true
+  },
+  {
+   "code": "PUS",
+   "name": "부산",
+   "country": "KR",
+   "onlyOneWay": "undefined",
+   "enabled": true
+  },
+  {
+   "code": "CJU",
+   "name": "제주",
+   "country": "KR",
+   "onlyOneWay": "undefined",
+   "enabled": true
+  },
+  {
+   "code": "KWJ",
+   "name": "광주",
+   "country": "KR",
+   "onlyOneWay": "undefined",
+   "enabled": true
+  },
+  {
+   "code": "CJJ",
+   "name": "청주",
+   "country": "KR",
+   "onlyOneWay": "undefined",
+   "enabled": true
+  },
+  {
+   "code": "TAE",
+   "name": "대구",
+   "country": "KR",
+   "onlyOneWay": "undefined",
+   "enabled": true
+  }
+ ],
+ "arrivals_by_origin": {
+  "ICN": [
+   {
+    "code": "SDJ",
+    "name": "센다이",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "UKB",
+    "name": "고베",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "HKD",
+    "name": "하코다테",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "NRT",
+    "name": "도쿄(나리타)",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "KIX",
+    "name": "오사카(간사이)",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "FUK",
+    "name": "후쿠오카",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "NGO",
+    "name": "나고야",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "CTS",
+    "name": "삿포로",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "OKA",
+    "name": "오키나와",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "MYJ",
+    "name": "마쓰야마",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "FSZ",
+    "name": "시즈오카",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "OIT",
+    "name": "오이타",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "HIJ",
+    "name": "히로시마",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "KOJ",
+    "name": "가고시마",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   }
+  ],
+  "GMP": [
+   {
+    "code": "NRT",
+    "name": "도쿄(나리타)",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "KIX",
+    "name": "오사카(간사이)",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "FUK",
+    "name": "후쿠오카",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "CTS",
+    "name": "삿포로",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   }
+  ],
+  "PUS": [
+   {
+    "code": "SDJ",
+    "name": "센다이",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "HKD",
+    "name": "하코다테",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "NRT",
+    "name": "도쿄(나리타)",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "KIX",
+    "name": "오사카(간사이)",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "FUK",
+    "name": "후쿠오카",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "NGO",
+    "name": "나고야",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "CTS",
+    "name": "삿포로",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "OKA",
+    "name": "오키나와",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "MYJ",
+    "name": "마쓰야마",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "FSZ",
+    "name": "시즈오카",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "OIT",
+    "name": "오이타",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "HIJ",
+    "name": "히로시마",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "KOJ",
+    "name": "가고시마",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   }
+  ],
+  "CJU": [
+   {
+    "code": "SDJ",
+    "name": "센다이",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "UKB",
+    "name": "고베",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "HKD",
+    "name": "하코다테",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "NRT",
+    "name": "도쿄(나리타)",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "KIX",
+    "name": "오사카(간사이)",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "FUK",
+    "name": "후쿠오카",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "NGO",
+    "name": "나고야",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "CTS",
+    "name": "삿포로",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "OKA",
+    "name": "오키나와",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "MYJ",
+    "name": "마쓰야마",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "FSZ",
+    "name": "시즈오카",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "OIT",
+    "name": "오이타",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "HIJ",
+    "name": "히로시마",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   },
+   {
+    "code": "KOJ",
+    "name": "가고시마",
+    "country": "JP",
+    "onlyOneWay": "N",
+    "enabled": true
+   }
+  ],
+  "KWJ": [],
+  "CJJ": [],
+  "TAE": []
+ }
+}

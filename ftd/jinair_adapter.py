@@ -62,6 +62,7 @@ from ftd.adapter import (
     ParseError,
     PriceObs,
     RawCapture,
+    Route,
     assert_parsable,
     capture_fields,
     require_supported,
@@ -106,6 +107,25 @@ __all__ = [
     "FARE_ROOT",
     "CALENDAR_DAYS",
 ]
+
+
+def offered_from_layers(korean: list[dict], japan_by_origin: dict[str, list[dict]],
+                        carrier: str = "LJ") -> tuple[list[Route], dict]:
+    """공항 레이어에서 읽은 한국 출발지와 출발지별 일본 도착지로 노선을 만든다(순수함수)."""
+    origin_rows = {row["code"]: row for row in korean if row["enabled"]}
+    routes: list[Route] = []
+    airports: dict[str, dict] = {}
+    for origin, japan in sorted(japan_by_origin.items()):
+        origin_row = origin_rows.get(origin)
+        if origin_row is None:
+            raise AdapterError(f"진에어 출발지 {origin}가 한국 공항 목록에 없다")
+        for row in japan:
+            if not row["enabled"]:
+                continue
+            routes.append(Route(carrier, origin, row["code"]))
+            airports[origin] = {"iata": origin, "name": origin_row["name"], "country": "KR"}
+            airports[row["code"]] = {"iata": row["code"], "name": row["name"], "country": "JP"}
+    return routes, airports
 
 
 class JinAirAdapter(ChromeAdapter):
@@ -241,54 +261,32 @@ class JinAirAdapter(ChromeAdapter):
                 return
         raise AdapterError(f"활성 공항 버튼 {code}를 찾지 못했다")
 
-    def _load_airport_rows(self) -> None:
-        """UI 응답에서 공항 메타데이터를 읽는다.
+    def _discover_offered_routes(self) -> list[Route]:
+        """공항 선택 레이어에서 한국→일본 노선을 읽는다.
 
-        공항 선택 레이어만 열고 닫으므로 가격 JSON 요청은 발생하지 않는다.
-        수집 대상 노선 자체는 중앙 문서에서 읽는다.
+        한국 출발지를 하나씩 고른 뒤 도착지 레이어의 일본 구획을 읽는다. 레이어만
+        열고 닫으므로 가격 JSON 요청은 발생하지 않는다.
         """
-        configured = self.routes()
-        destinations_by_origin: dict[str, set[str]] = {}
-        for route in configured:
-            destinations_by_origin.setdefault(route.origin, set()).add(route.destination)
-
         page = self._ensure_page()
-        origin_button, destination_button = self._itinerary_buttons(page)
+        origin_button, _ = self._itinerary_buttons(page)
         layer = self._open_airport_layer(origin_button, page)
-        origin_rows = [x for x in self._country_airports(layer)["한국"] if x["enabled"]]
-        origin_by_code = {row["code"]: row for row in origin_rows}
-        for origin in destinations_by_origin:
-            row = origin_by_code.get(origin)
-            if row is None:
-                raise AdapterError(f"진에어 공항 응답에 중앙 노선의 출발지 {origin}이 없다")
-            self._airport_rows[row["code"]] = {
-                "iata": row["code"], "name": row["name"], "country": "KR"
-            }
+        korean = self._country_airports(layer)["한국"]
         self._close_airport_layer(layer)
 
-        for origin, wanted_destinations in destinations_by_origin.items():
-            origin_button, destination_button = self._itinerary_buttons(page)
+        japan_by_origin: dict[str, list[dict]] = {}
+        for origin in [row["code"] for row in korean if row["enabled"]]:
+            origin_button, _ = self._itinerary_buttons(page)
             layer = self._open_airport_layer(origin_button, page)
             self._click_airport(layer, origin)
             layer.wait_for(state="hidden", timeout=self.timeout_ms)
 
             _, destination_button = self._itinerary_buttons(page)
             layer = self._open_airport_layer(destination_button, page)
-            japan = self._country_airports(layer)["일본"]
-            destination_by_code = {
-                row["code"]: row for row in japan if row["enabled"]
-            }
-            for destination in wanted_destinations:
-                row = destination_by_code.get(destination)
-                if row is None:
-                    raise AdapterError(
-                        f"진에어 공항 응답에 중앙 노선 {origin}->{destination}의 "
-                        "활성 도착지가 없다"
-                    )
-                self._airport_rows[destination] = {
-                    "iata": destination, "name": row["name"], "country": "JP"
-                }
+            japan_by_origin[origin] = self._country_airports(layer)["일본"]
             self._close_airport_layer(layer)
+        routes, airports = offered_from_layers(korean, japan_by_origin, self.carrier)
+        self._airport_rows.update(airports)
+        return routes
 
     # ------------------------------------------------------------------
     # 가격 fetch / 순수 parse

@@ -15,6 +15,7 @@ import pytest
 
 from ftd import db, runner
 from ftd.adapter import (
+    BrowserGoneError,
     NoFareError,
     NoServiceError,
     ParseError,
@@ -231,21 +232,98 @@ def test_single_writer_lock(tmp_path):
                 pass
 
 
-def test_routes_come_from_adapter_config_without_history_fallback(conn):
-    db.insert_raw_capture(conn, "yesterday", bodyless_capture("ICN", "KIX"))
+def test_adapter_without_route_survey_uses_its_routes(conn):
     adapter = _Adapter(ParseError("x"), routes=(("PUS", "FUK"),))
 
-    routes, source = runner.discover_routes(conn, adapter)
+    discovery = runner.discover_routes(conn, adapter)
 
-    assert source == "config"
-    assert [(route.origin, route.destination) for route in routes] == [("PUS", "FUK")]
+    assert discovery.source == "adapter"
+    assert [(r.origin, r.destination) for r in discovery.routes] == [("PUS", "FUK")]
 
 
-def test_route_config_failure_does_not_fall_back_to_recent_captures(conn):
-    class BrokenConfig(_Adapter):
-        def routes(self):
-            raise RuntimeError("노선 문서 오류")
+class _SurveyAdapter(_Adapter):
+    """항공사 노선표(offered)와 제외 뒤 수집 대상(routes)을 따로 주는 어댑터."""
 
-    db.insert_raw_capture(conn, "yesterday", bodyless_capture("ICN", "KIX"))
-    with pytest.raises(RuntimeError, match="노선 문서 오류"):
-        runner.discover_routes(conn, BrokenConfig(ParseError("x")))
+    def __init__(self, offered, excluded=()):
+        super().__init__(ParseError("x"), routes=[p for p in offered if p not in excluded])
+        self._offered = list(offered)
+
+    def offered_routes(self) -> list[Route]:
+        return [Route(self.carrier, o, d) for o, d in self._offered]
+
+
+def _survey(conn, adapter):
+    discovery = runner.discover_routes(conn, adapter)
+    runner.record_route_offer(conn, db.new_id(), adapter.carrier, discovery)
+    return discovery
+
+
+def test_route_survey_reports_added_and_removed_routes(conn):
+    first = _survey(conn, _SurveyAdapter([("ICN", "KIX"), ("ICN", "NRT"), ("PUS", "FUK")]))
+    assert first.first_survey and first.added == [] and first.removed == []
+
+    second = _survey(conn, _SurveyAdapter(
+        [("ICN", "KIX"), ("ICN", "NRT"), ("ICN", "CTS")], excluded=[("ICN", "NRT")]
+    ))
+
+    assert second.added == ["ICN-CTS"]
+    assert second.removed == ["PUS-FUK"]
+    assert [(r.origin, r.destination) for r in second.routes] == [
+        ("ICN", "KIX"), ("ICN", "CTS"),
+    ]
+    excluded = conn.execute(
+        "SELECT origin || '-' || destination FROM route_offer "
+        "WHERE excluded = 1"
+    ).fetchall()
+    assert [row[0] for row in excluded] == ["ICN-NRT"]
+
+
+def test_route_survey_shrinking_by_half_is_a_canary(conn):
+    _survey(conn, _SurveyAdapter([("ICN", "KIX"), ("ICN", "NRT"), ("ICN", "CTS"),
+                                  ("PUS", "FUK"), ("PUS", "KIX")]))
+
+    with pytest.raises(runner.RouteOfferCanary):
+        runner.discover_routes(conn, _SurveyAdapter([("ICN", "KIX"), ("ICN", "NRT")]))
+
+
+def test_route_offer_is_append_only(conn):
+    _survey(conn, _SurveyAdapter([("ICN", "KIX")]))
+    with pytest.raises(Exception, match="append-only"):
+        conn.execute("DELETE FROM route_offer")
+
+
+def test_route_survey_failure_does_not_fall_back_to_history(conn):
+    class BrokenSurvey(_SurveyAdapter):
+        def offered_routes(self):
+            raise RuntimeError("노선 조사 실패")
+
+    _survey(conn, _SurveyAdapter([("ICN", "KIX")]))
+    with pytest.raises(RuntimeError, match="노선 조사 실패"):
+        runner.discover_routes(conn, BrokenSurvey([("ICN", "KIX")]))
+
+
+class _CrashingBrowserAdapter(_Adapter):
+    """첫 노선을 받은 뒤 브라우저를 잃는 어댑터(2026-12-20 Chrome 크래시 재현)."""
+
+    def __init__(self, routes):
+        super().__init__(ParseError("x"), routes=routes,
+                         transport_error="Page.evaluate: Target crashed")
+        self.fetched = []
+
+    def fetch(self, o, d, trip_type, pos):
+        self.fetched.append((o, d))
+        return super().fetch(o, d, trip_type, pos)
+
+    def browser_gone(self):
+        return "Chrome 프로세스가 종료됐다(rc=-4)" if self.fetched else None
+
+
+def test_lost_browser_aborts_carrier_instead_of_trying_next_routes(conn):
+    adapter = _CrashingBrowserAdapter([("ICN", "KIX"), ("ICN", "NRT"), ("PUS", "FUK")])
+
+    with pytest.raises(BrowserGoneError, match="남은 2개 노선"):
+        runner.collect(conn, adapter, spacing=0)
+
+    assert adapter.fetched == [("ICN", "KIX")]
+    # 잃기 전에 받은 원본은 남는다.
+    assert conn.execute("SELECT count(*) FROM raw_capture").fetchone()[0] == 1

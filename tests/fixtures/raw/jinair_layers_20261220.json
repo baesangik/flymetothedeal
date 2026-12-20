@@ -1,0 +1,875 @@
+{
+ "observed_at": "2026-12-19T18:15Z",
+ "korean": [
+  {
+   "code": "ICN",
+   "name": "서울/인천",
+   "enabled": true
+  },
+  {
+   "code": "GMP",
+   "name": "서울/김포",
+   "enabled": true
+  },
+  {
+   "code": "PUS",
+   "name": "부산",
+   "enabled": true
+  },
+  {
+   "code": "CJU",
+   "name": "제주",
+   "enabled": true
+  },
+  {
+   "code": "KWJ",
+   "name": "광주",
+   "enabled": true
+  },
+  {
+   "code": "KUV",
+   "name": "군산",
+   "enabled": true
+  },
+  {
+   "code": "TAE",
+   "name": "대구",
+   "enabled": true
+  },
+  {
+   "code": "HIN",
+   "name": "사천",
+   "enabled": true
+  },
+  {
+   "code": "USN",
+   "name": "울산",
+   "enabled": true
+  },
+  {
+   "code": "WJU",
+   "name": "원주",
+   "enabled": true
+  },
+  {
+   "code": "RSU",
+   "name": "여수",
+   "enabled": true
+  },
+  {
+   "code": "CJJ",
+   "name": "청주",
+   "enabled": true
+  },
+  {
+   "code": "KPO",
+   "name": "포항경주",
+   "enabled": true
+  },
+  {
+   "code": "YNY",
+   "name": "양양",
+   "enabled": true
+  }
+ ],
+ "japan_by_origin": {
+  "ICN": [
+   {
+    "code": "NRT",
+    "name": "도쿄/나리타",
+    "enabled": true
+   },
+   {
+    "code": "KIX",
+    "name": "오사카/간사이",
+    "enabled": true
+   },
+   {
+    "code": "UKB",
+    "name": "고베",
+    "enabled": true
+   },
+   {
+    "code": "FUK",
+    "name": "후쿠오카",
+    "enabled": true
+   },
+   {
+    "code": "NGO",
+    "name": "나고야",
+    "enabled": true
+   },
+   {
+    "code": "CTS",
+    "name": "삿포로",
+    "enabled": true
+   },
+   {
+    "code": "KKJ",
+    "name": "기타큐슈",
+    "enabled": true
+   },
+   {
+    "code": "TAK",
+    "name": "다카마쓰",
+    "enabled": true
+   },
+   {
+    "code": "OKA",
+    "name": "오키나와",
+    "enabled": true
+   },
+   {
+    "code": "SHI",
+    "name": "미야코지마/시모지시마",
+    "enabled": true
+   },
+   {
+    "code": "ISG",
+    "name": "이시가키지마",
+    "enabled": true
+   }
+  ],
+  "GMP": [
+   {
+    "code": "NRT",
+    "name": "도쿄/나리타",
+    "enabled": false
+   },
+   {
+    "code": "KIX",
+    "name": "오사카/간사이",
+    "enabled": false
+   },
+   {
+    "code": "UKB",
+    "name": "고베",
+    "enabled": false
+   },
+   {
+    "code": "FUK",
+    "name": "후쿠오카",
+    "enabled": false
+   },
+   {
+    "code": "NGO",
+    "name": "나고야",
+    "enabled": false
+   },
+   {
+    "code": "CTS",
+    "name": "삿포로",
+    "enabled": false
+   },
+   {
+    "code": "KKJ",
+    "name": "기타큐슈",
+    "enabled": false
+   },
+   {
+    "code": "TAK",
+    "name": "다카마쓰",
+    "enabled": false
+   },
+   {
+    "code": "OKA",
+    "name": "오키나와",
+    "enabled": false
+   },
+   {
+    "code": "SHI",
+    "name": "미야코지마/시모지시마",
+    "enabled": false
+   },
+   {
+    "code": "ISG",
+    "name": "이시가키지마",
+    "enabled": false
+   }
+  ],
+  "PUS": [
+   {
+    "code": "NRT",
+    "name": "도쿄/나리타",
+    "enabled": true
+   },
+   {
+    "code": "KIX",
+    "name": "오사카/간사이",
+    "enabled": true
+   },
+   {
+    "code": "UKB",
+    "name": "고베",
+    "enabled": false
+   },
+   {
+    "code": "FUK",
+    "name": "후쿠오카",
+    "enabled": true
+   },
+   {
+    "code": "NGO",
+    "name": "나고야",
+    "enabled": true
+   },
+   {
+    "code": "CTS",
+    "name": "삿포로",
+    "enabled": true
+   },
+   {
+    "code": "KKJ",
+    "name": "기타큐슈",
+    "enabled": false
+   },
+   {
+    "code": "TAK",
+    "name": "다카마쓰",
+    "enabled": false
+   },
+   {
+    "code": "OKA",
+    "name": "오키나와",
+    "enabled": true
+   },
+   {
+    "code": "SHI",
+    "name": "미야코지마/시모지시마",
+    "enabled": true
+   },
+   {
+    "code": "ISG",
+    "name": "이시가키지마",
+    "enabled": false
+   }
+  ],
+  "CJU": [
+   {
+    "code": "NRT",
+    "name": "도쿄/나리타",
+    "enabled": false
+   },
+   {
+    "code": "KIX",
+    "name": "오사카/간사이",
+    "enabled": false
+   },
+   {
+    "code": "UKB",
+    "name": "고베",
+    "enabled": false
+   },
+   {
+    "code": "FUK",
+    "name": "후쿠오카",
+    "enabled": false
+   },
+   {
+    "code": "NGO",
+    "name": "나고야",
+    "enabled": false
+   },
+   {
+    "code": "CTS",
+    "name": "삿포로",
+    "enabled": false
+   },
+   {
+    "code": "KKJ",
+    "name": "기타큐슈",
+    "enabled": false
+   },
+   {
+    "code": "TAK",
+    "name": "다카마쓰",
+    "enabled": false
+   },
+   {
+    "code": "OKA",
+    "name": "오키나와",
+    "enabled": false
+   },
+   {
+    "code": "SHI",
+    "name": "미야코지마/시모지시마",
+    "enabled": false
+   },
+   {
+    "code": "ISG",
+    "name": "이시가키지마",
+    "enabled": false
+   }
+  ],
+  "KWJ": [
+   {
+    "code": "NRT",
+    "name": "도쿄/나리타",
+    "enabled": false
+   },
+   {
+    "code": "KIX",
+    "name": "오사카/간사이",
+    "enabled": false
+   },
+   {
+    "code": "UKB",
+    "name": "고베",
+    "enabled": false
+   },
+   {
+    "code": "FUK",
+    "name": "후쿠오카",
+    "enabled": false
+   },
+   {
+    "code": "NGO",
+    "name": "나고야",
+    "enabled": false
+   },
+   {
+    "code": "CTS",
+    "name": "삿포로",
+    "enabled": false
+   },
+   {
+    "code": "KKJ",
+    "name": "기타큐슈",
+    "enabled": false
+   },
+   {
+    "code": "TAK",
+    "name": "다카마쓰",
+    "enabled": false
+   },
+   {
+    "code": "OKA",
+    "name": "오키나와",
+    "enabled": false
+   },
+   {
+    "code": "SHI",
+    "name": "미야코지마/시모지시마",
+    "enabled": false
+   },
+   {
+    "code": "ISG",
+    "name": "이시가키지마",
+    "enabled": false
+   }
+  ],
+  "KUV": [
+   {
+    "code": "NRT",
+    "name": "도쿄/나리타",
+    "enabled": false
+   },
+   {
+    "code": "KIX",
+    "name": "오사카/간사이",
+    "enabled": false
+   },
+   {
+    "code": "UKB",
+    "name": "고베",
+    "enabled": false
+   },
+   {
+    "code": "FUK",
+    "name": "후쿠오카",
+    "enabled": false
+   },
+   {
+    "code": "NGO",
+    "name": "나고야",
+    "enabled": false
+   },
+   {
+    "code": "CTS",
+    "name": "삿포로",
+    "enabled": false
+   },
+   {
+    "code": "KKJ",
+    "name": "기타큐슈",
+    "enabled": false
+   },
+   {
+    "code": "TAK",
+    "name": "다카마쓰",
+    "enabled": false
+   },
+   {
+    "code": "OKA",
+    "name": "오키나와",
+    "enabled": false
+   },
+   {
+    "code": "SHI",
+    "name": "미야코지마/시모지시마",
+    "enabled": false
+   },
+   {
+    "code": "ISG",
+    "name": "이시가키지마",
+    "enabled": false
+   }
+  ],
+  "TAE": [
+   {
+    "code": "NRT",
+    "name": "도쿄/나리타",
+    "enabled": false
+   },
+   {
+    "code": "KIX",
+    "name": "오사카/간사이",
+    "enabled": false
+   },
+   {
+    "code": "UKB",
+    "name": "고베",
+    "enabled": false
+   },
+   {
+    "code": "FUK",
+    "name": "후쿠오카",
+    "enabled": false
+   },
+   {
+    "code": "NGO",
+    "name": "나고야",
+    "enabled": false
+   },
+   {
+    "code": "CTS",
+    "name": "삿포로",
+    "enabled": false
+   },
+   {
+    "code": "KKJ",
+    "name": "기타큐슈",
+    "enabled": false
+   },
+   {
+    "code": "TAK",
+    "name": "다카마쓰",
+    "enabled": false
+   },
+   {
+    "code": "OKA",
+    "name": "오키나와",
+    "enabled": false
+   },
+   {
+    "code": "SHI",
+    "name": "미야코지마/시모지시마",
+    "enabled": false
+   },
+   {
+    "code": "ISG",
+    "name": "이시가키지마",
+    "enabled": false
+   }
+  ],
+  "HIN": [
+   {
+    "code": "NRT",
+    "name": "도쿄/나리타",
+    "enabled": false
+   },
+   {
+    "code": "KIX",
+    "name": "오사카/간사이",
+    "enabled": false
+   },
+   {
+    "code": "UKB",
+    "name": "고베",
+    "enabled": false
+   },
+   {
+    "code": "FUK",
+    "name": "후쿠오카",
+    "enabled": false
+   },
+   {
+    "code": "NGO",
+    "name": "나고야",
+    "enabled": false
+   },
+   {
+    "code": "CTS",
+    "name": "삿포로",
+    "enabled": false
+   },
+   {
+    "code": "KKJ",
+    "name": "기타큐슈",
+    "enabled": false
+   },
+   {
+    "code": "TAK",
+    "name": "다카마쓰",
+    "enabled": false
+   },
+   {
+    "code": "OKA",
+    "name": "오키나와",
+    "enabled": false
+   },
+   {
+    "code": "SHI",
+    "name": "미야코지마/시모지시마",
+    "enabled": false
+   },
+   {
+    "code": "ISG",
+    "name": "이시가키지마",
+    "enabled": false
+   }
+  ],
+  "USN": [
+   {
+    "code": "NRT",
+    "name": "도쿄/나리타",
+    "enabled": false
+   },
+   {
+    "code": "KIX",
+    "name": "오사카/간사이",
+    "enabled": false
+   },
+   {
+    "code": "UKB",
+    "name": "고베",
+    "enabled": false
+   },
+   {
+    "code": "FUK",
+    "name": "후쿠오카",
+    "enabled": false
+   },
+   {
+    "code": "NGO",
+    "name": "나고야",
+    "enabled": false
+   },
+   {
+    "code": "CTS",
+    "name": "삿포로",
+    "enabled": false
+   },
+   {
+    "code": "KKJ",
+    "name": "기타큐슈",
+    "enabled": false
+   },
+   {
+    "code": "TAK",
+    "name": "다카마쓰",
+    "enabled": false
+   },
+   {
+    "code": "OKA",
+    "name": "오키나와",
+    "enabled": false
+   },
+   {
+    "code": "SHI",
+    "name": "미야코지마/시모지시마",
+    "enabled": false
+   },
+   {
+    "code": "ISG",
+    "name": "이시가키지마",
+    "enabled": false
+   }
+  ],
+  "WJU": [
+   {
+    "code": "NRT",
+    "name": "도쿄/나리타",
+    "enabled": false
+   },
+   {
+    "code": "KIX",
+    "name": "오사카/간사이",
+    "enabled": false
+   },
+   {
+    "code": "UKB",
+    "name": "고베",
+    "enabled": false
+   },
+   {
+    "code": "FUK",
+    "name": "후쿠오카",
+    "enabled": false
+   },
+   {
+    "code": "NGO",
+    "name": "나고야",
+    "enabled": false
+   },
+   {
+    "code": "CTS",
+    "name": "삿포로",
+    "enabled": false
+   },
+   {
+    "code": "KKJ",
+    "name": "기타큐슈",
+    "enabled": false
+   },
+   {
+    "code": "TAK",
+    "name": "다카마쓰",
+    "enabled": false
+   },
+   {
+    "code": "OKA",
+    "name": "오키나와",
+    "enabled": false
+   },
+   {
+    "code": "SHI",
+    "name": "미야코지마/시모지시마",
+    "enabled": false
+   },
+   {
+    "code": "ISG",
+    "name": "이시가키지마",
+    "enabled": false
+   }
+  ],
+  "RSU": [
+   {
+    "code": "NRT",
+    "name": "도쿄/나리타",
+    "enabled": false
+   },
+   {
+    "code": "KIX",
+    "name": "오사카/간사이",
+    "enabled": false
+   },
+   {
+    "code": "UKB",
+    "name": "고베",
+    "enabled": false
+   },
+   {
+    "code": "FUK",
+    "name": "후쿠오카",
+    "enabled": false
+   },
+   {
+    "code": "NGO",
+    "name": "나고야",
+    "enabled": false
+   },
+   {
+    "code": "CTS",
+    "name": "삿포로",
+    "enabled": false
+   },
+   {
+    "code": "KKJ",
+    "name": "기타큐슈",
+    "enabled": false
+   },
+   {
+    "code": "TAK",
+    "name": "다카마쓰",
+    "enabled": false
+   },
+   {
+    "code": "OKA",
+    "name": "오키나와",
+    "enabled": false
+   },
+   {
+    "code": "SHI",
+    "name": "미야코지마/시모지시마",
+    "enabled": false
+   },
+   {
+    "code": "ISG",
+    "name": "이시가키지마",
+    "enabled": false
+   }
+  ],
+  "CJJ": [
+   {
+    "code": "NRT",
+    "name": "도쿄/나리타",
+    "enabled": false
+   },
+   {
+    "code": "KIX",
+    "name": "오사카/간사이",
+    "enabled": false
+   },
+   {
+    "code": "UKB",
+    "name": "고베",
+    "enabled": false
+   },
+   {
+    "code": "FUK",
+    "name": "후쿠오카",
+    "enabled": false
+   },
+   {
+    "code": "NGO",
+    "name": "나고야",
+    "enabled": false
+   },
+   {
+    "code": "CTS",
+    "name": "삿포로",
+    "enabled": false
+   },
+   {
+    "code": "KKJ",
+    "name": "기타큐슈",
+    "enabled": false
+   },
+   {
+    "code": "TAK",
+    "name": "다카마쓰",
+    "enabled": false
+   },
+   {
+    "code": "OKA",
+    "name": "오키나와",
+    "enabled": false
+   },
+   {
+    "code": "SHI",
+    "name": "미야코지마/시모지시마",
+    "enabled": false
+   },
+   {
+    "code": "ISG",
+    "name": "이시가키지마",
+    "enabled": false
+   }
+  ],
+  "KPO": [
+   {
+    "code": "NRT",
+    "name": "도쿄/나리타",
+    "enabled": false
+   },
+   {
+    "code": "KIX",
+    "name": "오사카/간사이",
+    "enabled": false
+   },
+   {
+    "code": "UKB",
+    "name": "고베",
+    "enabled": false
+   },
+   {
+    "code": "FUK",
+    "name": "후쿠오카",
+    "enabled": false
+   },
+   {
+    "code": "NGO",
+    "name": "나고야",
+    "enabled": false
+   },
+   {
+    "code": "CTS",
+    "name": "삿포로",
+    "enabled": false
+   },
+   {
+    "code": "KKJ",
+    "name": "기타큐슈",
+    "enabled": false
+   },
+   {
+    "code": "TAK",
+    "name": "다카마쓰",
+    "enabled": false
+   },
+   {
+    "code": "OKA",
+    "name": "오키나와",
+    "enabled": false
+   },
+   {
+    "code": "SHI",
+    "name": "미야코지마/시모지시마",
+    "enabled": false
+   },
+   {
+    "code": "ISG",
+    "name": "이시가키지마",
+    "enabled": false
+   }
+  ],
+  "YNY": [
+   {
+    "code": "NRT",
+    "name": "도쿄/나리타",
+    "enabled": false
+   },
+   {
+    "code": "KIX",
+    "name": "오사카/간사이",
+    "enabled": false
+   },
+   {
+    "code": "UKB",
+    "name": "고베",
+    "enabled": false
+   },
+   {
+    "code": "FUK",
+    "name": "후쿠오카",
+    "enabled": false
+   },
+   {
+    "code": "NGO",
+    "name": "나고야",
+    "enabled": false
+   },
+   {
+    "code": "CTS",
+    "name": "삿포로",
+    "enabled": false
+   },
+   {
+    "code": "KKJ",
+    "name": "기타큐슈",
+    "enabled": false
+   },
+   {
+    "code": "TAK",
+    "name": "다카마쓰",
+    "enabled": false
+   },
+   {
+    "code": "OKA",
+    "name": "오키나와",
+    "enabled": false
+   },
+   {
+    "code": "SHI",
+    "name": "미야코지마/시모지시마",
+    "enabled": false
+   },
+   {
+    "code": "ISG",
+    "name": "이시가키지마",
+    "enabled": false
+   }
+  ]
+ }
+}

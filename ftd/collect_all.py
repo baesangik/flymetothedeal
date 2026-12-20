@@ -106,6 +106,11 @@ def main(argv: list[str] | None = None) -> int:
     partial = [(name, s) for name, s in successes if s.get("failed")]
     for name, s in partial:
         print(f"  일부 실패 {name}: {s['failed']}개 노선 - {s['failed_routes']}")
+    for name, s in successes:
+        if s.get("routes_added"):
+            print(f"  새 노선 {name}: {', '.join(s['routes_added'])}")
+        if s.get("routes_removed"):
+            print(f"  사라진 노선 {name}: {', '.join(s['routes_removed'])}")
     return 1 if failures or partial else 0
 
 

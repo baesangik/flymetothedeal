@@ -43,16 +43,17 @@
 | 파일/디렉터리 | 역할 |
 |---|---|
 | `schema.sql` | DDL. 3층(raw_capture / price_obs / 마스터). append-only를 트리거로 강제 |
-| `routes.toml` | 항공사별 수집 대상 노선의 단일 기준. 사람이 수정하며 UI 표시 노선으로 자동 확장하지 않음 |
+| `routes.toml` | 수집 제외 정책. 수집 대상은 매 실행 항공사 화면/API의 한국→일본 노선에서 이 제외 목록을 뺀 것 |
 | `ftd/db.py` | SQLite 접근. 스키마 적용, flock 단일 writer, 원본 gzip 저장/복원 |
-| `ftd/adapter.py` | 항공사 어댑터 경계. 중앙 노선 문서 로딩, `Route` / `RawCapture` / `PriceObs` / `CarrierAdapter`, 공용 경계 검사 |
+| `ftd/adapter.py` | 항공사 어댑터 경계. 제외 정책 로딩, `Route` / `RawCapture` / `PriceObs` / `CarrierAdapter`, 공용 경계 검사 |
 | `ftd/browser.py` | 어댑터 공용 실제(화면 표시) Chrome 세션과 공통 부분(`ChromeAdapter`), 오버레이 닫기. headless 없음, 요청은 페이지 안에서 |
 | `ftd/jinair_adapter.py` | 진에어 한국발 일본 왕복 달력 |
-| `ftd/runner.py` | 수집 러너. 중앙 노선 순회, fetch → raw 커밋 → parse → rows 커밋, 재파싱, 카나리아 |
+| `ftd/runner.py` | 수집 러너. 노선 조사(`route_offer` 기록·변화 비교·카나리아)와 순회, fetch → raw 커밋 → parse → rows 커밋, 재파싱, 카나리아 |
 | `ftd/itinerary.py` | 다구간 여정 조합. 순수함수 `search`(날짜 순서·같은 항공사 제약, 총액 오름차순)와 DB 로더 `load_fares` |
 | `ftd/web.py` / `ftd/fly.html` / `ftd/web.html` | 저장된 가격과 여정 조합을 읽기 전용으로 조회하는 FastAPI. `/`는 단순 최저가탐색 화면(`fly.html`, fly.kyabe.me), `/classic`은 상세 조회 화면(`web.html`) |
 | `tests/` | 단위·계약 테스트 |
 | `tests/fixtures/raw/` | 실제 응답을 저장한 테스트 fixture |
+| `systemd/` | 매일 자동 수집 사용자 유닛(service/timer) 원본. `~/.config/systemd/user/`에 복사해 쓴다 |
 | `legacy/` | 구 fli/Google Flights 수집기와 그 테스트·픽스처. 참고용 보관이며 유지보수하지 않고, `pytest` 수집 대상도 아니다 |
 
 새 파일을 추가하기 전에 위 책임 중 하나에 들어갈 수 있는지 먼저 확인한다.
@@ -79,8 +80,11 @@
   해결할 수 있는지 확인한다.
 - 항공사 응답 구조를 기억이나 추측으로 구현하지 않는다. 실제 응답을
   캡처해서 확인한 필드만 코드로 옮긴다.
-- 가격 수집 대상은 `routes.toml`만 기준으로 삼는다. 항공사 UI/API에 표시된
-  노선으로 자동 추가하거나 과거 수집 이력으로 폴백하지 않는다.
+- 가격 수집 대상은 매 실행 항공사 예약 화면/API가 파는 한국→일본 왕복 노선에서
+  `routes.toml`의 제외 정책을 뺀 것이다(2026-12-20 사용자 결정으로 자동 반영).
+  노선 조사에 실패하면 그 항공사는 중단하고 과거 조사나 수집 이력으로 폴백하지
+  않는다. 조사 결과는 `route_offer`에 남기고, 직전 조사의 절반 밑으로 줄면
+  `RouteOfferCanary`로 중단한다.
 - 여정 조합은 관측을 읽기만 한다. 없는 구간을 추정치로 메우지 않고, 구간마다
   근거 `obs_id`를 남긴다. 편도 관측이 생기기 전까지 한 여정은 한 항공사로만
   만든다(`RT_OUT`/`RT_IN`은 같은 항공사 왕복 세트 안에서만 유효한 값이다).

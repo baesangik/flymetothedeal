@@ -11,9 +11,10 @@ from ftd.adapter import (
     ParseError,
     PriceObs,
     RawCapture,
+    Route,
     RouteConfigError,
     ZeroAmountError,
-    load_routes,
+    load_route_policy,
 )
 
 
@@ -96,38 +97,57 @@ def test_capture_needs_status_or_transport_error():
 # --- 중앙 노선 문서 ----------------------------------------------------------
 
 
-def test_repository_route_document_excludes_jeju_departures_for_jeju_air():
-    routes = load_routes("7C")
+def test_repository_policy_excludes_jeju_departures_for_jeju_air():
+    policy = load_route_policy("7C")
 
-    assert len(routes) == 27
-    assert all(route.origin != "CJU" for route in routes)
-    assert (routes[0].origin, routes[0].destination) == ("GMP", "CTS")
+    assert policy.excludes(Route("7C", "CJU", "KIX"))
+    assert not policy.excludes(Route("7C", "ICN", "KIX"))
 
 
-def test_route_document_is_fully_validated(tmp_path):
+@pytest.mark.parametrize("carrier", ["LJ", "7C", "TW", "ZE"])
+def test_repository_policy_has_every_collected_carrier(carrier):
+    assert load_route_policy(carrier).carrier == carrier
+
+
+def test_policy_apply_keeps_offered_order_and_drops_excluded(tmp_path):
     path = tmp_path / "routes.toml"
     path.write_text(
-        'version = 1\n'
-        '[carriers.LJ]\n'
-        'routes = ["ICN-KIX"]\n'
-        '[carriers."7C"]\n'
-        'routes = ["CJU-KIX", "CJU-KIX"]\n',
+        'version = 2\n[carriers."7C"]\nexclude = ["ICN-NRT"]\nexclude_origins = ["CJU"]\n',
         encoding="utf-8",
     )
+    offered = [Route("7C", o, d) for o, d in
+               [("ICN", "KIX"), ("CJU", "KIX"), ("ICN", "NRT"), ("PUS", "FUK")]]
 
-    with pytest.raises(RouteConfigError, match="중복"):
-        load_routes("LJ", path)
+    kept = load_route_policy("7C", path).apply(offered)
+
+    assert [(r.origin, r.destination) for r in kept] == [("ICN", "KIX"), ("PUS", "FUK")]
 
 
-def test_missing_carrier_route_table_fails_closed(tmp_path):
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ('version = 1\n[carriers.LJ]\n', "version"),
+        ('version = 2\n[carriers.LJ]\nroutes = ["ICN-KIX"]\n', "만 쓸 수 있다"),
+        ('version = 2\n[carriers.LJ]\nexclude = ["ICN-KIX", "ICN-KIX"]\n', "중복"),
+        ('version = 2\n[carriers.LJ]\nexclude = ["ICNKIX"]\n', "IATA-IATA"),
+        ('version = 2\n[carriers.LJ]\nexclude_origins = ["cju"]\n', "IATA 3자리"),
+        ('version = 2\n[carriers.LJ]\n[carriers."7C"]\nexclude = [1]\n', "문자열 배열"),
+    ],
+)
+def test_route_policy_is_fully_validated(tmp_path, body, message):
     path = tmp_path / "routes.toml"
-    path.write_text(
-        'version = 1\n[carriers.LJ]\nroutes = ["ICN-KIX"]\n',
-        encoding="utf-8",
-    )
+    path.write_text(body, encoding="utf-8")
+
+    with pytest.raises(RouteConfigError, match=message):
+        load_route_policy("LJ", path)
+
+
+def test_missing_carrier_policy_fails_closed(tmp_path):
+    path = tmp_path / "routes.toml"
+    path.write_text('version = 2\n[carriers.LJ]\n', encoding="utf-8")
 
     with pytest.raises(RouteConfigError, match="carriers.7C"):
-        load_routes("7C", path)
+        load_route_policy("7C", path)
 
 
 # --- 0건의 세 가지 뜻 ---------------------------------------------------------

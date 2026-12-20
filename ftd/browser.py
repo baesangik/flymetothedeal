@@ -40,10 +40,12 @@ from playwright.sync_api import (
 from ftd.adapter import (
     AdapterError,
     BotChallengeError,
+    BrowserGoneError,
     CHALLENGE_MARKERS,
     DEFAULT_ROUTES_FILE,
+    Route,
     UnsupportedRequest,
-    load_routes,
+    load_route_policy,
     looks_like_challenge,
     utc_now,
 )
@@ -56,6 +58,7 @@ log = logging.getLogger("ftd.browser")
 __all__ = [
     "AdapterError",
     "BotChallengeError",
+    "BrowserGoneError",
     "CHALLENGE_MARKERS",
     "ChromeAdapter",
     "ChromeSession",
@@ -88,6 +91,7 @@ class ChromeSession:
         self._context: BrowserContext | None = None
         self._page: Page | None = None
         self._process: subprocess.Popen | None = None
+        self._crashed = False
 
     # ------------------------------------------------------------------
     # 수명주기
@@ -104,10 +108,43 @@ class ChromeSession:
     def is_open(self) -> bool:
         return self._page is not None and not self._page.is_closed()
 
+    def gone_reason(self) -> str | None:
+        """시작한 세션을 더 쓸 수 없으면 그 이유, 멀쩡하거나 시작 전이면 None.
+
+        죽은 드라이버에 묻다가 멈추지 않도록 원격 호출 없이 로컬 상태만 본다.
+        드라이버 연결이 끊긴 사실은 Playwright 공개 API에 없어서 내부 연결의
+        ``_closed_error``를 읽는다(없으면 그 검사만 건너뛴다).
+        """
+        if self._process is None:
+            return None
+        if self._process.poll() is not None:
+            return f"Chrome 프로세스가 종료됐다(rc={self._process.returncode})"
+        impl = getattr(self._playwright, "_impl_obj", None)
+        connection = getattr(impl, "_connection", None)
+        if getattr(connection, "_closed_error", None) is not None:
+            return "Playwright 드라이버 연결이 끊겼다"
+        if self._browser is not None and not self._browser.is_connected():
+            return "Chrome DevTools 연결이 끊겼다"
+        if self._crashed:
+            return "페이지가 크래시했다"
+        if self._page is None or self._page.is_closed():
+            return "페이지가 닫혔다"
+        return None
+
+    def _mark_crashed(self, _page=None) -> None:
+        self._crashed = True
+        log.error("Chrome 페이지가 크래시했다")
+
     def start(self) -> Page:
         """Chrome을 띄우고 ``start_url``이 열린 페이지를 돌려준다."""
         if self.is_open():
             return self._page
+        if self._process is not None:
+            # 한 번 시작한 세션은 다시 띄우지 않는다. 죽은 드라이버 위에서
+            # sync_playwright()를 또 시작하면 예외 없이 멈출 수 있다.
+            raise BrowserGoneError(
+                f"이미 시작한 Chrome 세션을 잃었다: {self.gone_reason() or '페이지가 닫혔다'}"
+            )
 
         self._playwright = sync_playwright().start()
         self.profile_dir.mkdir(parents=True, exist_ok=True)
@@ -156,6 +193,7 @@ class ChromeSession:
         self._page = (
             self._context.pages[0] if self._context.pages else self._context.new_page()
         )
+        self._page.on("crash", self._mark_crashed)
 
     def close(self) -> None:
         try:
@@ -375,6 +413,7 @@ class ChromeAdapter:
         self.timeout_ms = timeout_ms
         self._session: ChromeSession | None = None
         self._routes: list | None = None
+        self._offered: list[Route] | None = None
         self._airport_rows: dict[str, dict] = {}
         self.routes_file = DEFAULT_ROUTES_FILE
 
@@ -431,18 +470,47 @@ class ChromeAdapter:
         return dismiss_overlays(page, self.overlays, carrier_label=self.label,
                                 timeout_ms=min(self.timeout_ms, 5_000))
 
-    def routes(self) -> list:
-        """중앙 문서에서 이 항공사의 수집 대상만 읽는다. 네트워크를 쓰지 않는다."""
+    def browser_gone(self) -> str | None:
+        """러너가 노선마다 묻는 세션 상태. 쓸 수 없게 됐으면 이유를 돌려준다."""
+        return None if self._session is None else self._session.gone_reason()
+
+    def offered_routes(self) -> list[Route]:
+        """항공사 예약 화면/API가 지금 파는 한국→일본 왕복 노선 전체.
+
+        실행마다 한 번 읽고 캐시한다. 같은 응답에서 그 노선들의 공항 메타데이터도
+        채운다. 하나도 못 찾으면 화면 구조가 바뀐 것으로 보고 중단한다.
+        """
+        if self._offered is None:
+            self._airport_rows = {}
+            offered = self._discover_offered_routes()
+            if not offered:
+                raise AdapterError(f"{self.label} 예약 화면에서 한국→일본 노선을 찾지 못했다")
+            if len(set(offered)) != len(offered):
+                raise AdapterError(f"{self.label} 노선 조사 결과에 중복이 있다")
+            for route in offered:
+                if route.carrier != self.carrier:
+                    raise AdapterError(f"{self.label} 노선 조사 결과의 항공사가 다르다: {route}")
+                for code in (route.origin, route.destination):
+                    if code not in self._airport_rows:
+                        raise AdapterError(
+                            f"{self.label} 노선 {route.origin}->{route.destination}의 "
+                            f"공항 {code} 정보가 응답에 없다"
+                        )
+            self._offered = sorted(offered, key=lambda r: (r.origin, r.destination))
+        return list(self._offered)
+
+    def routes(self) -> list[Route]:
+        """이번 실행의 수집 대상: 항공사가 제시한 노선에서 제외 정책을 뺀 것."""
         if self._routes is None:
-            self._routes = load_routes(self.carrier, self.routes_file)
+            policy = load_route_policy(self.carrier, self.routes_file)
+            self._routes = policy.apply(self.offered_routes())
         return list(self._routes)
 
-    def _load_airport_rows(self) -> None:
-        """하위 클래스가 항공사 응답에서 공항 메타데이터를 채운다."""
+    def _discover_offered_routes(self) -> list[Route]:
+        """하위 클래스가 항공사 응답에서 노선과 공항 메타데이터(_airport_rows)를 읽는다."""
         raise NotImplementedError
 
     def airport_rows(self) -> list[dict]:
-        """수집 노선에 필요한 공항만, 항공사 응답에 있던 값 그대로 돌려준다."""
-        if not self._airport_rows:
-            self._load_airport_rows()
+        """조사한 노선의 공항을 항공사 응답에 있던 값 그대로 돌려준다."""
+        self.offered_routes()
         return [self._airport_rows[key] for key in sorted(self._airport_rows)]

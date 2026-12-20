@@ -1,0 +1,688 @@
+{
+ "observed_at": "2026-12-19T18:05Z",
+ "departureRoute": {
+  "data": [
+   {
+    "stationCode": "ALA",
+    "countryGroupCode": "CA",
+    "countryCode": "KZ",
+    "currencyCode": "USD",
+    "newBadge": "N"
+   },
+   {
+    "stationCode": "NRT",
+    "countryGroupCode": "JP",
+    "countryCode": "JP",
+    "currencyCode": "JPY",
+    "newBadge": "N"
+   },
+   {
+    "stationCode": "KIX",
+    "countryGroupCode": "JP",
+    "countryCode": "JP",
+    "currencyCode": "JPY",
+    "newBadge": "N"
+   },
+   {
+    "stationCode": "CTS",
+    "countryGroupCode": "JP",
+    "countryCode": "JP",
+    "currencyCode": "JPY",
+    "newBadge": "N"
+   },
+   {
+    "stationCode": "FUK",
+    "countryGroupCode": "JP",
+    "countryCode": "JP",
+    "currencyCode": "JPY",
+    "newBadge": "N"
+   },
+   {
+    "stationCode": "OKA",
+    "countryGroupCode": "JP",
+    "countryCode": "JP",
+    "currencyCode": "JPY",
+    "newBadge": "N"
+   },
+   {
+    "stationCode": "TKS",
+    "countryGroupCode": "JP",
+    "countryCode": "JP",
+    "currencyCode": "JPY",
+    "newBadge": "N"
+   },
+   {
+    "stationCode": "KMJ",
+    "countryGroupCode": "JP",
+    "countryCode": "JP",
+    "currencyCode": "JPY",
+    "newBadge": "N"
+   },
+   {
+    "stationCode": "KOJ",
+    "countryGroupCode": "JP",
+    "countryCode": "JP",
+    "currencyCode": "JPY",
+    "newBadge": "N"
+   },
+   {
+    "stationCode": "SEL",
+    "countryGroupCode": "KR",
+    "countryCode": "KR",
+    "currencyCode": "KRW",
+    "newBadge": "N"
+   },
+   {
+    "stationCode": "ICN",
+    "countryGroupCode": "KR",
+    "countryCode": "KR",
+    "currencyCode": "KRW",
+    "newBadge": "N"
+   },
+   {
+    "stationCode": "GMP",
+    "countryGroupCode": "KR",
+    "countryCode": "KR",
+    "currencyCode": "KRW",
+    "newBadge": "N"
+   },
+   {
+    "stationCode": "PUS",
+    "countryGroupCode": "KR",
+    "countryCode": "KR",
+    "currencyCode": "KRW",
+    "newBadge": "N"
+   },
+   {
+    "stationCode": "CJU",
+    "countryGroupCode": "KR",
+    "countryCode": "KR",
+    "currencyCode": "KRW",
+    "newBadge": "N"
+   },
+   {
+    "stationCode": "CJJ",
+    "countryGroupCode": "KR",
+    "countryCode": "KR",
+    "currencyCode": "KRW",
+    "newBadge": "N"
+   },
+   {
+    "stationCode": "TAE",
+    "countryGroupCode": "KR",
+    "countryCode": "KR",
+    "currencyCode": "KRW",
+    "newBadge": "N"
+   },
+   {
+    "stationCode": "TAP",
+    "countryGroupCode": "NE",
+    "countryCode": "TW",
+    "currencyCode": "TWD",
+    "newBadge": "N"
+   },
+   {
+    "stationCode": "TSA",
+    "countryGroupCode": "NE",
+    "countryCode": "TW",
+    "currencyCode": "TWD",
+    "newBadge": "N"
+   },
+   {
+    "stationCode": "TPE",
+    "countryGroupCode": "NE",
+    "countryCode": "TW",
+    "currencyCode": "TWD",
+    "newBadge": "N"
+   },
+   {
+    "stationCode": "HKG",
+    "countryGroupCode": "NE",
+    "countryCode": "HK",
+    "currencyCode": "HKD",
+    "newBadge": "N"
+   },
+   {
+    "stationCode": "PVG",
+    "countryGroupCode": "NE",
+    "countryCode": "CN",
+    "currencyCode": "CNY",
+    "newBadge": "N"
+   },
+   {
+    "stationCode": "DYG",
+    "countryGroupCode": "NE",
+    "countryCode": "CN",
+    "currencyCode": "CNY",
+    "newBadge": "N"
+   },
+   {
+    "stationCode": "CGO",
+    "countryGroupCode": "NE",
+    "countryCode": "CN",
+    "currencyCode": "CNY",
+    "newBadge": "N"
+   },
+   {
+    "stationCode": "XMN",
+    "countryGroupCode": "NE",
+    "countryCode": "CN",
+    "currencyCode": "CNY",
+    "newBadge": "Y"
+   },
+   {
+    "stationCode": "YNT",
+    "countryGroupCode": "NE",
+    "countryCode": "CN",
+    "currencyCode": "CNY",
+    "newBadge": "N"
+   },
+   {
+    "stationCode": "HGH",
+    "countryGroupCode": "NE",
+    "countryCode": "CN",
+    "currencyCode": "CNY",
+    "newBadge": "Y"
+   },
+   {
+    "stationCode": "DAD",
+    "countryGroupCode": "SE",
+    "countryCode": "VN",
+    "currencyCode": "USD",
+    "newBadge": "N"
+   },
+   {
+    "stationCode": "BKK",
+    "countryGroupCode": "SE",
+    "countryCode": "TH",
+    "currencyCode": "THB",
+    "newBadge": "N"
+   },
+   {
+    "stationCode": "MDC",
+    "countryGroupCode": "SE",
+    "countryCode": "ID",
+    "currencyCode": "IDR",
+    "newBadge": "N"
+   },
+   {
+    "stationCode": "CNX",
+    "countryGroupCode": "SE",
+    "countryCode": "TH",
+    "currencyCode": "THB",
+    "newBadge": "N"
+   },
+   {
+    "stationCode": "CXR",
+    "countryGroupCode": "SE",
+    "countryCode": "VN",
+    "currencyCode": "USD",
+    "newBadge": "N"
+   },
+   {
+    "stationCode": "PQC",
+    "countryGroupCode": "SE",
+    "countryCode": "VN",
+    "currencyCode": "USD",
+    "newBadge": "N"
+   }
+  ],
+  "errors": null
+ },
+ "arrivalRoute": {
+  "CJJ": {
+   "data": [
+    {
+     "stationCode": "CJU",
+     "countryGroupCode": "KR",
+     "countryCode": "KR",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "TAP",
+     "countryGroupCode": "NE",
+     "countryCode": "TW",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "TPE",
+     "countryGroupCode": "NE",
+     "countryCode": "TW",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "PVG",
+     "countryGroupCode": "NE",
+     "countryCode": "CN",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "DYG",
+     "countryGroupCode": "NE",
+     "countryCode": "CN",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "XMN",
+     "countryGroupCode": "NE",
+     "countryCode": "CN",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "Y"
+    }
+   ],
+   "errors": null
+  },
+  "CJU": {
+   "data": [
+    {
+     "stationCode": "SEL",
+     "countryGroupCode": "KR",
+     "countryCode": "KR",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "GMP",
+     "countryGroupCode": "KR",
+     "countryCode": "KR",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "CJJ",
+     "countryGroupCode": "KR",
+     "countryCode": "KR",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "TAP",
+     "countryGroupCode": "NE",
+     "countryCode": "TW",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "TPE",
+     "countryGroupCode": "NE",
+     "countryCode": "TW",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "PVG",
+     "countryGroupCode": "NE",
+     "countryCode": "CN",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    }
+   ],
+   "errors": null
+  },
+  "GMP": {
+   "data": [
+    {
+     "stationCode": "PUS",
+     "countryGroupCode": "KR",
+     "countryCode": "KR",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "CJU",
+     "countryGroupCode": "KR",
+     "countryCode": "KR",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "TAP",
+     "countryGroupCode": "NE",
+     "countryCode": "TW",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "TSA",
+     "countryGroupCode": "NE",
+     "countryCode": "TW",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    }
+   ],
+   "errors": null
+  },
+  "ICN": {
+   "data": [
+    {
+     "stationCode": "ALA",
+     "countryGroupCode": "CA",
+     "countryCode": "KZ",
+     "currencyCode": "KRW",
+     "serviceDate": "20270301",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "NRT",
+     "countryGroupCode": "JP",
+     "countryCode": "JP",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "KIX",
+     "countryGroupCode": "JP",
+     "countryCode": "JP",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "CTS",
+     "countryGroupCode": "JP",
+     "countryCode": "JP",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "FUK",
+     "countryGroupCode": "JP",
+     "countryCode": "JP",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "OKA",
+     "countryGroupCode": "JP",
+     "countryCode": "JP",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "TKS",
+     "countryGroupCode": "JP",
+     "countryCode": "JP",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "KOJ",
+     "countryGroupCode": "JP",
+     "countryCode": "JP",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "TAP",
+     "countryGroupCode": "NE",
+     "countryCode": "TW",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "TPE",
+     "countryGroupCode": "NE",
+     "countryCode": "TW",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "HKG",
+     "countryGroupCode": "NE",
+     "countryCode": "HK",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "PVG",
+     "countryGroupCode": "NE",
+     "countryCode": "CN",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "CGO",
+     "countryGroupCode": "NE",
+     "countryCode": "CN",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "Y"
+    },
+    {
+     "stationCode": "XMN",
+     "countryGroupCode": "NE",
+     "countryCode": "CN",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "Y"
+    },
+    {
+     "stationCode": "YNT",
+     "countryGroupCode": "NE",
+     "countryCode": "CN",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "DAD",
+     "countryGroupCode": "SE",
+     "countryCode": "VN",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "BKK",
+     "countryGroupCode": "SE",
+     "countryCode": "TH",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "MDC",
+     "countryGroupCode": "SE",
+     "countryCode": "ID",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "CNX",
+     "countryGroupCode": "SE",
+     "countryCode": "TH",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "CXR",
+     "countryGroupCode": "SE",
+     "countryCode": "VN",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "PQC",
+     "countryGroupCode": "SE",
+     "countryCode": "VN",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    }
+   ],
+   "errors": null
+  },
+  "PUS": {
+   "data": [
+    {
+     "stationCode": "ALA",
+     "countryGroupCode": "CA",
+     "countryCode": "KZ",
+     "currencyCode": "KRW",
+     "serviceDate": "20270430",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "KIX",
+     "countryGroupCode": "JP",
+     "countryCode": "JP",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "CTS",
+     "countryGroupCode": "JP",
+     "countryCode": "JP",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "FUK",
+     "countryGroupCode": "JP",
+     "countryCode": "JP",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "OKA",
+     "countryGroupCode": "JP",
+     "countryCode": "JP",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "KMJ",
+     "countryGroupCode": "JP",
+     "countryCode": "JP",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "SEL",
+     "countryGroupCode": "KR",
+     "countryCode": "KR",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "GMP",
+     "countryGroupCode": "KR",
+     "countryCode": "KR",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "TAP",
+     "countryGroupCode": "NE",
+     "countryCode": "TW",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "TPE",
+     "countryGroupCode": "NE",
+     "countryCode": "TW",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "HKG",
+     "countryGroupCode": "NE",
+     "countryCode": "HK",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "XMN",
+     "countryGroupCode": "NE",
+     "countryCode": "CN",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "Y"
+    },
+    {
+     "stationCode": "HGH",
+     "countryGroupCode": "NE",
+     "countryCode": "CN",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "Y"
+    },
+    {
+     "stationCode": "CNX",
+     "countryGroupCode": "SE",
+     "countryCode": "TH",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    },
+    {
+     "stationCode": "PQC",
+     "countryGroupCode": "SE",
+     "countryCode": "VN",
+     "currencyCode": "KRW",
+     "serviceDate": "",
+     "newBadge": "N"
+    }
+   ],
+   "errors": null
+  },
+  "TAE": {
+   "data": [
+    {
+     "stationCode": "DYG",
+     "countryGroupCode": "NE",
+     "countryCode": "CN",
+     "currencyCode": "KRW",
+     "serviceDate": "20270301",
+     "newBadge": "N"
+    }
+   ],
+   "errors": null
+  }
+ }
+}
