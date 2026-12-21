@@ -77,6 +77,7 @@ from playwright.sync_api import (
 
 from ftd.adapter import (
     AdapterError,
+    NoFareError,
     NoServiceError,
     NonIntegerAmountError,
     ParseError,
@@ -656,18 +657,21 @@ class JejuAirAdapter(ChromeAdapter):
         # ``includeTaxesAndFees=false``, ICN<->FSZ 2건은 ``currencyCode`` 키 자체가
         # 없었다. 셋 다 금액이 하나도 없으므로 통화·세금 포함 여부를 해석할
         # 대상이 없다. 그래서 이 판정이 서면 그 두 검사를 건너뛴다.
-        explicit_no_service = currency in ("null", None) and all(
-            isinstance(item, dict)
-            and item.get("noFlights") is True
-            and item.get("lowestFareAmount") is None
+        #
+        # 2026-12-22 실측(GMP<->FUK 등 2027-04 창)에서는 같은 ``"null"`` 통화
+        # 응답이 모든 행 ``noFlights=false``에 운임이 하나도 없이 왔다. 운항
+        # 여부는 알 수 없고 판매 운임이 없다는 것만 확실하므로, 행 구조 검사를
+        # 다 통과한 뒤 아래에서 ``NoFareError``로 끝낸다(가격 행은 쓰지 않는다).
+        no_fare_window = currency in ("null", None) and all(
+            isinstance(item, dict) and item.get("lowestFareAmount") is None
             for item in markets
         )
-        if currency != cap.req_currency and not explicit_no_service:
+        if currency != cap.req_currency and not no_fare_window:
             raise ParseError(
                 f"제주항공 달력 currency={currency!r}, 요청={cap.req_currency!r}"
             )
-        normalized_currency = cap.req_currency if explicit_no_service else currency
-        if lowfares.get("includeTaxesAndFees") is not True and not explicit_no_service:
+        normalized_currency = cap.req_currency if no_fare_window else currency
+        if lowfares.get("includeTaxesAndFees") is not True and not no_fare_window:
             raise ParseError("제주항공 달력이 세금/수수료 포함 총액 응답이 아니다")
         source = lowfares.get("source")
         active_dynamo = lowfares.get("activeDynamoDb")
@@ -777,6 +781,11 @@ class JejuAirAdapter(ChromeAdapter):
             raise NoServiceError(
                 f"{cap.req_origin}->{cap.req_destination} {cap.req_date_from}..{cap.req_date_to}: "
                 "모든 달력 행 noFlights=true"
+            )
+        if no_fare_window:
+            raise NoFareError(
+                f"{cap.req_origin}->{cap.req_destination} {cap.req_date_from}..{cap.req_date_to}: "
+                f"currencyCode={currency!r}, 운임 0건, noFlights=false 행 있음"
             )
         return rows
 

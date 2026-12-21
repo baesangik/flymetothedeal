@@ -13,6 +13,7 @@ import pytest
 from ftd import runner
 from ftd.adapter import (
     CarrierAdapter,
+    NoFareError,
     NoServiceError,
     NonIntegerAmountError,
     ParseError,
@@ -359,6 +360,17 @@ def _nosale_capture(origin: str, destination: str, fixture: str) -> RawCapture:
 def test_real_nosale_month_all_no_flights_is_no_service(origin, destination, fixture):
     cap = _nosale_capture(origin, destination, fixture)
     with pytest.raises(NoServiceError, match="모든 달력 행"):
+        JejuAirAdapter(profile_dir=None).parse(cap)
+
+
+def test_real_unsold_month_without_no_flights_is_no_fare():
+    """2026-12-22 GMP<->FUK 2027-04 창 실제 응답: 통화 "null", 모든 행
+    noFlights=false, 운임 0건. 운항 여부는 모르므로 미운항이 아니라 NoFareError다."""
+    cap = replace(
+        _nosale_capture("GMP", "FUK", "jejuair_gmpfuk_rt_20270401_nofare.json"),
+        captured_at="2026-12-21T19:06:41Z",
+    )
+    with pytest.raises(NoFareError, match="운임 0건"):
         JejuAirAdapter(profile_dir=None).parse(cap)
 
 
