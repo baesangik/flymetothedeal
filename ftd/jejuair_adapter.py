@@ -239,20 +239,42 @@ class JejuAirAdapter(ChromeAdapter):
         japan_tab = page.locator(
             "button.tab__anchor:visible[id^='plugin-ARRtab-']"
         ).filter(has_text=re.compile(r"^일본"))
-        if japan_tab.count() == 0:
-            return page.locator(
-                "button.choise__button:visible"
-                "[data-stationtype='ARR'][data-countrycode='JP']"
-            )
-        if japan_tab.count() != 1:
-            raise AdapterError("제주항공 도착지 선택창의 일본 탭 구조가 바뀌었다")
-        japan_tab.click()
-        page.wait_for_timeout(100)
-        japan = page.locator(
+        # 2026-12-22 실측: 고른 출발지의 일본 도착지 버튼은 탭을 누르기 전에도
+        # DOM에 (숨은 채) 들어 있고, 출발지를 바꾸면 통째로 바뀐다. 일본 노선이
+        # 없는 출발지(KWJ/CJJ/TAE)는 일본 탭도, 이 버튼도 없다. 탭 이름은
+        # "일본"/"일본(신규취항)"처럼 바뀐다.
+        #
+        # 같은 날 04:05 정기 실행은 PUS의 일본 도착지를 0개로 읽어 13개 노선을
+        # "사라진 노선"으로 뺐다(직후 재확인은 13개). 탭을 못 찾았거나 탭을 누른
+        # 직후 아직 안 보이는 0개를 "일본 노선 없음"으로 삼으면 안 된다.
+        in_dom = page.locator(
+            "button.choise__button[data-stationtype='ARR'][data-countrycode='JP']"
+        )
+        visible = page.locator(
             "button.choise__button:visible"
             "[data-stationtype='ARR'][data-countrycode='JP']"
         )
-        return japan
+        if japan_tab.count() == 0:
+            if in_dom.count():
+                raise AdapterError(
+                    "제주항공 일본 도착지 버튼은 있는데 일본 탭을 찾지 못했다"
+                )
+            return visible
+        if japan_tab.count() != 1:
+            raise AdapterError("제주항공 도착지 선택창의 일본 탭 구조가 바뀌었다")
+        japan_tab.click()
+        try:
+            visible.first.wait_for(state="visible", timeout=self.timeout_ms)
+        except PlaywrightTimeoutError as exc:
+            raise AdapterError(
+                f"제주항공 일본 탭을 눌렀는데 도착지가 보이지 않는다(DOM {in_dom.count()}개)"
+            ) from exc
+        if visible.count() != in_dom.count():
+            raise AdapterError(
+                f"제주항공 일본 도착지가 일부만 보인다: 보임 {visible.count()}개, "
+                f"DOM {in_dom.count()}개"
+            )
+        return visible
 
     @staticmethod
     def _station_rows(buttons) -> list[dict]:
