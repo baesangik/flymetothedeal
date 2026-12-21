@@ -286,8 +286,12 @@ Enter를 누를 때까지 열린다. 터미널에서는 아래처럼 같은 작�
 ## 매일 자동 수집
 
 `systemd/flymetothedeal-collect.timer`가 매일 04:00(최대 10분 지연)에 같은
-`bin/collect-all`을 돌린다. Chrome을 화면에 띄우므로 홈서버에 그래픽 세션이
-로그인돼 있어야 한다. 실패하거나 일부 노선이 실패하면 데스크톱 알림을 띄운다.
+`bin/collect-all`을 돌린다. `bin/collect-all`은 수집용 Chrome을 모니터가 아니라
+전용 가상 화면(`kwin_wayland --virtual`, 1920x1080)에 띄운다. headless가 아니라
+창을 가진 일반 Chrome이다. 2026-12-21 04:00 실행이 모니터 연결이 끊긴 사이
+Chrome을 못 띄워 전 항공사가 실패한 뒤로 이렇게 바꿨다. 실제 화면에서 보려면
+`FTD_REAL_SCREEN=1 bin/collect-all`, 한 항공사만 돌리려면
+`bin/collect-all --carrier 이스타항공`. 실패하거나 일부 노선이 실패하면 데스크톱 알림을 띄운다.
 노선 조사에서 새로 생기거나 사라진 노선이 있으면(`bin/collect-all`이 출력의
 `새 노선`/`사라진 노선` 줄을 보고) 따로 알림을 띄운다. 수집 대상에는 이미 반영된
 뒤다. 수집 중 Chrome이나 Playwright 드라이버가 죽으면(`BrowserGoneError`) 그

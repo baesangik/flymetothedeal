@@ -1,6 +1,6 @@
 # 매일 전체 수집(노선 조사 포함). 타이머가 깨운다.
 # 설치: cp systemd/flymetothedeal-collect.* ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now flymetothedeal-collect.timer
-# Chrome을 화면에 띄우므로 그래픽 세션의 DISPLAY/WAYLAND_DISPLAY가 사용자 매니저 환경에 있어야 한다.
+# bin/collect-all이 Chrome을 kwin 가상 화면에 띄우므로 모니터가 꺼져 있어도 된다. 사용자 매니저 환경에 XDG_RUNTIME_DIR이 있어야 한다.
 [Unit]
 Description=flymetothedeal 항공권 가격 전체 수집
 After=graphical-session.target

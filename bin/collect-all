@@ -8,8 +8,38 @@ mkdir -p data/logs
 log_file="data/logs/collect_$(date -u +%Y%m).log"
 
 run_out=$(mktemp)
-trap 'rm -f "$run_out"' EXIT
-.venv/bin/python -m ftd.collect_all 2>&1 | tee -a "$log_file" "$run_out"
+kwin_pid=
+cleanup() {
+    rm -f "$run_out"
+    [[ -n "$kwin_pid" ]] && kill "$kwin_pid" 2>/dev/null
+}
+trap cleanup EXIT
+
+# 수집용 Chrome은 기본으로 전용 가상 화면(kwin_wayland --virtual)에 띄운다.
+# headless가 아니라 창을 가진 일반 Chrome이고, 모니터에만 안 보인다.
+# 2026-12-21 04:00 타이머 실행이 모니터 연결이 끊긴(03:32~15:57) 동안 Chrome을
+# 하나도 못 띄워 전 항공사가 실패했다. 실제 화면에서 보려면 FTD_REAL_SCREEN=1.
+if [[ "${FTD_REAL_SCREEN:-0}" != 1 ]]; then
+    vsock="ftd-collect-$$"
+    mkdir -p data/logs
+    env -u DISPLAY -u WAYLAND_DISPLAY kwin_wayland --virtual --width 1920 --height 1080 \
+        --no-lockscreen --no-global-shortcuts --socket "$vsock" \
+        >>data/logs/kwin-virtual.log 2>&1 &
+    kwin_pid=$!
+    for _ in $(seq 50); do
+        [[ -S "$XDG_RUNTIME_DIR/$vsock" ]] && break
+        sleep 0.2
+    done
+    if [[ ! -S "$XDG_RUNTIME_DIR/$vsock" ]]; then
+        echo "가상 화면(kwin_wayland --virtual)을 띄우지 못했다. data/logs/kwin-virtual.log 참고" | tee -a "$log_file"
+        exit 1
+    fi
+    export WAYLAND_DISPLAY="$vsock"
+    unset DISPLAY
+    echo "가상 화면 $vsock 에서 수집한다" | tee -a "$log_file"
+fi
+
+.venv/bin/python -m ftd.collect_all "$@" 2>&1 | tee -a "$log_file" "$run_out"
 collect_rc=${PIPESTATUS[0]}
 
 # 노선 조사에서 새로 생기거나 사라진 노선이 있으면 데스크톱 알림으로 알린다.

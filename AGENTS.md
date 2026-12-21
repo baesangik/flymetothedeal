@@ -46,7 +46,7 @@
 | `routes.toml` | 수집 제외 정책. 수집 대상은 매 실행 항공사 화면/API의 한국→일본 노선에서 이 제외 목록을 뺀 것 |
 | `ftd/db.py` | SQLite 접근. 스키마 적용, flock 단일 writer, 원본 gzip 저장/복원 |
 | `ftd/adapter.py` | 항공사 어댑터 경계. 제외 정책 로딩, `Route` / `RawCapture` / `PriceObs` / `CarrierAdapter`, 공용 경계 검사 |
-| `ftd/browser.py` | 어댑터 공용 실제(화면 표시) Chrome 세션과 공통 부분(`ChromeAdapter`), 오버레이 닫기. headless 없음, 요청은 페이지 안에서 |
+| `ftd/browser.py` | 어댑터 공용 실제(창을 가진) Chrome 세션과 공통 부분(`ChromeAdapter`), 오버레이 닫기. headless 없음, 요청은 페이지 안에서. `bin/collect-all`은 이 Chrome을 가상 화면(kwin `--virtual`)에 띄운다 |
 | `ftd/jinair_adapter.py` | 진에어 한국발 일본 왕복 달력 |
 | `ftd/runner.py` | 수집 러너. 노선 조사(`route_offer` 기록·변화 비교·카나리아)와 순회, fetch → raw 커밋 → parse → rows 커밋, 재파싱, 카나리아 |
 | `ftd/itinerary.py` | 다구간 여정 조합. 순수함수 `search`(날짜 순서·같은 항공사 제약, 총액 오름차순)와 DB 로더 `load_fares` |

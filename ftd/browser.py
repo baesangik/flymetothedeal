@@ -9,7 +9,8 @@
 1. **화면 표시 Chrome만 쓴다.** headless 옵션은 없다. Playwright가 띄운
    headless Chromium은 진에어의 Cloudflare Managed Challenge에 걸렸고, 같은
    머신의 일반 Chrome은 통과했다. 지문을 숨기지 않고 Chrome의 정상 시작 경로만
-   사용한다.
+   사용한다. ``bin/collect-all``은 이 Chrome을 모니터 대신 전용 가상 화면
+   (``kwin_wayland --virtual``)에 띄운다. 창을 가진 일반 Chrome인 건 같다.
 2. **가격 요청은 브라우저가 보낸다.** :func:`request_in_page`는 페이지 컨텍스트
    안에서 ``fetch``를 실행하고 브라우저가 실제로 받은 응답 바이트를 돌려준다.
    Playwright의 ``context.request``는 드라이버(Node) 프로세스가 보내는 별개의

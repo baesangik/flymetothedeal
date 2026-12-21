@@ -82,6 +82,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--db", type=Path, default=db.DEFAULT_DB)
     parser.add_argument("--lock", type=Path, default=db.DEFAULT_LOCK)
     parser.add_argument("--spacing", type=float, default=runner.REQUEST_SPACING_S)
+    parser.add_argument(
+        "--carrier", action="append", choices=[spec.name for spec in ADAPTERS],
+        help="이 항공사만 수집한다(여러 번 줄 수 있다). 없으면 전체.",
+    )
     return parser
 
 
@@ -95,6 +99,7 @@ def main(argv: list[str] | None = None) -> int:
         db_path=args.db,
         lock_path=args.lock,
         spacing=args.spacing,
+        specs=tuple(s for s in ADAPTERS if not args.carrier or s.name in args.carrier),
     )
     print(f"수집 성공 {len(successes)}개 / 실패 {len(failures)}개")
     for name, summary in successes:

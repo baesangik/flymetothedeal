@@ -60,3 +60,15 @@ def test_run_all_continues_after_adapter_failure(tmp_path, monkeypatch):
     assert ("collect", "working", "OW", "JPN", 0) in events
     assert events.count(("exit", "broken")) == 1
     assert events.count(("exit", "working")) == 1
+
+
+def test_carrier_option_limits_run_to_named_adapters(monkeypatch):
+    seen = {}
+
+    def fake_run_all(**kwargs):
+        seen["names"] = [spec.name for spec in kwargs["specs"]]
+        return [], []
+
+    monkeypatch.setattr(collect_all, "run_all", fake_run_all)
+    assert collect_all.main(["--carrier", "이스타항공"]) == 0
+    assert seen["names"] == ["이스타항공"]
