@@ -1,0 +1,17 @@
+# 보강 수집. 04:00 정기 수집 뒤 노선 조사를 새로 하고, 오늘(KST) 관측이 없는
+# 노선만 다시 수집한다(항공사 전체 실패, 조사에서 잘못 빠진 노선, 통째로 실패한 노선).
+# 설치: cp systemd/flymetothedeal-catchup.* ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now flymetothedeal-catchup.timer
+[Unit]
+Description=flymetothedeal 항공권 가격 보강 수집
+After=graphical-session.target
+# 정기 수집이 아직 돌고 있으면 끝난 뒤에 시작한다(수집 락은 겹치면 바로 실패한다).
+After=flymetothedeal-collect.service
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h/Desktop/flymetothedeal
+ExecStart=%h/.local/bin/keepawake %h/Desktop/flymetothedeal/bin/collect-all --catch-up
+ExecStopPost=/bin/sh -c '[ "$SERVICE_RESULT" = success ] || notify-send --urgency=critical "Fly Me to the Deal" "보강 수집이 실패했거나 일부 노선이 실패했습니다. journalctl --user -u flymetothedeal-catchup"'
+Nice=10
+TimeoutStartSec=2h

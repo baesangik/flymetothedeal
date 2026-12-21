@@ -298,6 +298,21 @@ def last_route_offer(conn: sqlite3.Connection, carrier: str) -> set[tuple[str, s
     }
 
 
+def routes_observed_since(conn: sqlite3.Connection, carrier: str,
+                          since: str) -> set[tuple[str, str]]:
+    """``since``(UTC ISO8601) 이후 ``route_snapshot``이 하나라도 있는 방향들.
+
+    가격이든 명시적 미운항이든 그 노선을 실제로 관측했다는 뜻이다.
+    """
+    return {
+        (r[0], r[1]) for r in conn.execute(
+            "SELECT DISTINCT origin, destination FROM route_snapshot "
+            "WHERE carrier = ? AND observed_at >= ?",
+            (carrier, since),
+        )
+    }
+
+
 def insert_route_snapshot(conn: sqlite3.Connection, capture_id: str, observed_at: str,
                           carrier: str, origin: str, destination: str,
                           rows: list[PriceObs], extras: str | None = None) -> int:

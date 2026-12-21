@@ -5,8 +5,10 @@ from __future__ import annotations
 import argparse
 import logging
 from dataclasses import dataclass
+from datetime import datetime, time, timezone
 from pathlib import Path
 from typing import Callable
+from zoneinfo import ZoneInfo
 
 from ftd import db, runner
 from ftd.adapter import CarrierAdapter
@@ -43,6 +45,7 @@ def run_all(
     lock_path: Path | str = db.DEFAULT_LOCK,
     spacing: float = runner.REQUEST_SPACING_S,
     specs: tuple[AdapterSpec, ...] = ADAPTERS,
+    skip_observed_since: str | None = None,
 ) -> tuple[list[tuple[str, dict]], list[tuple[str, str]]]:
     """등록된 어댑터를 모두 실행한다.
 
@@ -65,6 +68,7 @@ def run_all(
                             trip_type=spec.trip_type,
                             pos=spec.pos,
                             spacing=spacing,
+                            skip_observed_since=skip_observed_since,
                         )
                 except Exception as exc:
                     log.exception("[%s] 수집 실패", spec.name)
@@ -77,6 +81,14 @@ def run_all(
     return successes, failures
 
 
+def kst_midnight_utc(now: datetime | None = None) -> str:
+    """오늘(KST) 0시를 ``route_snapshot.observed_at``과 같은 UTC 형식으로."""
+    kst = ZoneInfo("Asia/Seoul")
+    today = (now or datetime.now(timezone.utc)).astimezone(kst).date()
+    midnight = datetime.combine(today, time(0, 0), tzinfo=kst)
+    return midnight.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="등록된 항공사 어댑터 전체 수집")
     parser.add_argument("--db", type=Path, default=db.DEFAULT_DB)
@@ -85,6 +97,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--carrier", action="append", choices=[spec.name for spec in ADAPTERS],
         help="이 항공사만 수집한다(여러 번 줄 수 있다). 없으면 전체.",
+    )
+    parser.add_argument(
+        "--catch-up", action="store_true",
+        help="보강 수집: 노선 조사는 새로 하고, 오늘(KST) 관측이 없는 노선만 수집한다.",
     )
     return parser
 
@@ -95,11 +111,13 @@ def main(argv: list[str] | None = None) -> int:
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    since = kst_midnight_utc() if args.catch_up else None
     successes, failures = run_all(
         db_path=args.db,
         lock_path=args.lock,
         spacing=args.spacing,
         specs=tuple(s for s in ADAPTERS if not args.carrier or s.name in args.carrier),
+        skip_observed_since=since,
     )
     print(f"수집 성공 {len(successes)}개 / 실패 {len(failures)}개")
     for name, summary in successes:

@@ -263,13 +263,29 @@ def record_route_offer(conn: sqlite3.Connection, run_id: str, carrier: str,
 
 def collect(conn: sqlite3.Connection, adapter: CarrierAdapter, routes=None,
             trip_type: str = "OW", pos: str = "KOR",
-            spacing: float = REQUEST_SPACING_S) -> dict:
-    """어댑터의 노선을 순회 수집한다."""
+            spacing: float = REQUEST_SPACING_S,
+            skip_observed_since: str | None = None) -> dict:
+    """어댑터의 노선을 순회 수집한다.
+
+    ``skip_observed_since``(UTC ISO8601)를 주면 보강 수집이다. 노선 조사는
+    그대로 새로 하고, 그 시각 이후 ``route_snapshot``이 이미 있는 노선은
+    다시 요청하지 않는다. 항공사 전체 실패, 노선 조사에서 잘못 빠진 노선,
+    통째로 실패한 노선을 같은 날 다시 채우려는 것이다.
+    """
     if routes is not None:
         discovery = RouteDiscovery(list(routes), "caller")
     else:
         discovery = discover_routes(conn, adapter)
     routes, routes_from = discovery.routes, discovery.source
+    skipped_done = 0
+    if skip_observed_since is not None:
+        done = db.routes_observed_since(conn, adapter.carrier, skip_observed_since)
+        pending = [r for r in routes if (r.origin, r.destination) not in done]
+        skipped_done = len(routes) - len(pending)
+        log.info("%s 보강 수집: %d개 중 %d개는 %s 이후 관측이 있어 건너뛰고 %d개 수집",
+                 adapter.carrier, len(routes), skipped_done, skip_observed_since,
+                 len(pending))
+        routes = pending
     if discovery.first_survey:
         log.info("%s 첫 노선 조사: %d개 노선(수집 %d개)", adapter.carrier,
                  len(discovery.offered), len(routes))
@@ -303,6 +319,7 @@ def collect(conn: sqlite3.Connection, adapter: CarrierAdapter, routes=None,
     run_id = db.new_id()
     record_route_offer(conn, run_id, adapter.carrier, discovery)
     summary = {"run_id": run_id, "routes": len(routes), "routes_from": routes_from,
+               "skipped_done": skipped_done,
                "offered": len(discovery.offered),
                "routes_added": discovery.added, "routes_removed": discovery.removed,
                "ok": 0, "no_fare": 0, "no_service": 0,

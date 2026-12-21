@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from ftd import collect_all
 from ftd.eastarjet_adapter import EastarJetAdapter
 from ftd.jejuair_adapter import JejuAirAdapter
@@ -36,7 +38,7 @@ def test_run_all_continues_after_adapter_failure(tmp_path, monkeypatch):
             events.append(("exit", self.name))
             return False
 
-    def fake_collect(conn, adapter, *, trip_type, pos, spacing):
+    def fake_collect(conn, adapter, *, trip_type, pos, spacing, skip_observed_since):
         events.append(("collect", adapter.name, trip_type, pos, spacing))
         if adapter.name == "broken":
             raise RuntimeError("수집 실패")
@@ -72,3 +74,24 @@ def test_carrier_option_limits_run_to_named_adapters(monkeypatch):
     monkeypatch.setattr(collect_all, "run_all", fake_run_all)
     assert collect_all.main(["--carrier", "이스타항공"]) == 0
     assert seen["names"] == ["이스타항공"]
+
+
+def test_catch_up_option_skips_routes_observed_since_kst_midnight(monkeypatch):
+    seen = {}
+
+    def fake_run_all(**kwargs):
+        seen["since"] = kwargs["skip_observed_since"]
+        return [], []
+
+    monkeypatch.setattr(collect_all, "run_all", fake_run_all)
+    monkeypatch.setattr(collect_all, "kst_midnight_utc", lambda: "2026-12-21T15:00:00Z")
+    assert collect_all.main(["--catch-up"]) == 0
+    assert seen["since"] == "2026-12-21T15:00:00Z"
+    assert collect_all.main([]) == 0
+    assert seen["since"] is None
+
+
+def test_kst_midnight_utc_uses_the_korean_date():
+    # 2026-12-21 19:06Z는 KST 12-22 04:06이다. 오늘 0시(KST)는 12-21 15:00Z.
+    now = datetime(2026, 12, 21, 19, 6, tzinfo=timezone.utc)
+    assert collect_all.kst_midnight_utc(now) == "2026-12-21T15:00:00Z"

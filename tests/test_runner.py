@@ -327,3 +327,42 @@ def test_lost_browser_aborts_carrier_instead_of_trying_next_routes(conn):
     assert adapter.fetched == [("ICN", "KIX")]
     # 잃기 전에 받은 원본은 남는다.
     assert conn.execute("SELECT count(*) FROM raw_capture").fetchone()[0] == 1
+
+
+def test_catch_up_collects_only_routes_not_observed_since(conn):
+    """보강 수집은 노선 조사를 새로 하고, 이미 관측된 노선은 다시 요청하지 않는다."""
+    first = _SurveyAdapter([("ICN", "KIX"), ("PUS", "FUK")])
+    first.exc = NoServiceError("미운항")
+    runner.collect(conn, first, spacing=0, routes=[Route("LJ", "ICN", "KIX")])
+    since = conn.execute("SELECT min(observed_at) FROM route_snapshot").fetchone()[0]
+
+    fetched = []
+
+    class Recording(_SurveyAdapter):
+        def fetch(self, o, d, trip_type, pos):
+            fetched.append((o, d))
+            return super().fetch(o, d, trip_type, pos)
+
+    again = Recording([("ICN", "KIX"), ("PUS", "FUK")])
+    s = runner.collect(conn, again, spacing=0, skip_observed_since=since)
+
+    assert fetched == [("PUS", "FUK")]
+    assert s["skipped_done"] == 1 and s["routes"] == 1
+    # 노선 조사 자체는 매번 새로 남긴다.
+    assert conn.execute("SELECT count(DISTINCT run_id) FROM route_offer").fetchone()[0] == 1
+
+
+def test_catch_up_ignores_observations_before_the_cutoff(conn):
+    first = _Adapter(NoServiceError("미운항"), routes=(("ICN", "KIX"),))
+    runner.collect(conn, first, spacing=0)
+
+    fetched = []
+
+    class Recording(_Adapter):
+        def fetch(self, o, d, trip_type, pos):
+            fetched.append((o, d))
+            return super().fetch(o, d, trip_type, pos)
+
+    runner.collect(conn, Recording(NoServiceError("미운항"), routes=(("ICN", "KIX"),)),
+                   spacing=0, skip_observed_since="2999-01-01T00:00:00Z")
+    assert fetched == [("ICN", "KIX")]
