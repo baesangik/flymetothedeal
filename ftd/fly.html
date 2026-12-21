@@ -169,7 +169,7 @@ $("#go").onclick = async () => {
     candidates: state.dest || JP.join(","), max_visits: 1,
     date_from: today(), sort: state.when === "soon" ? "depart_date" : "price", limit: 50,
   });
-  if (state.len === "any") { p.set("min_nights", 0); p.set("max_nights", 365); }
+  if (state.len === "any") { p.set("min_nights", 0); p.set("max_nights", 14); }
   if (state.len === "range") { p.set("min_nights", $("#n-from").value); p.set("max_nights", $("#n-to").value); }
   if (state.len === "day") { p.set("min_nights", 0); p.set("max_nights", 0); }
   if (state.len === "weekend") { p.set("min_nights", 0); p.set("max_nights", 2); p.set("limit", 200); }

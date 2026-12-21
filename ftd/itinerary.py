@@ -869,10 +869,21 @@ def search_legend(
     # 동일한 항공 질의를 다시 풀지 않고 결과를 경로 표현에만 재사용한다.
     cache: dict[JourneyQuery, JourneySearch] = {}
     results: list[tuple[LegendPath, JourneySearch]] = []
+    # 동선마다 전체 운임을 다시 훑지 않도록 구간별로 미리 나눠 둔다.
+    # 원래 순서를 지킨 부분 목록이라 search 결과는 전체를 넘길 때와 같다.
+    by_od: dict[tuple[str, str], list[int]] = {}
+    fares = list(fares)
+    for i, fare in enumerate(fares):
+        by_od.setdefault((fare.origin, fare.destination), []).append(i)
     for path, query in items:
         result = cache.get(query)
         if result is None:
-            result = search(fares, query)
+            indexes = sorted({
+                i
+                for od in {(leg.origin, leg.destination) for leg in query.legs}
+                for i in by_od.get(od, ())
+            })
+            result = search([fares[i] for i in indexes], query)
             cache[query] = result
         results.append((path, result))
 
