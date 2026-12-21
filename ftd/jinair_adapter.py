@@ -95,6 +95,9 @@ log = logging.getLogger("ftd.jinair")
 #: 토글된다. 열려 있는 동안 ``position: fixed``, ``z-index: 100``으로 **화면
 #: 전체**를 덮는다.
 AIRPORT_LAYER = "#layer--select-airport-layer"
+#: 출발지 선택 뒤 사이트가 공항 레이어를 다시 여는 것을 기다리는 시간.
+#: 2026-12-22 실측 재등장 시점은 0.3~0.8초.
+AIRPORT_LAYER_REOPEN_MS = 3_000
 #: 상단 고정 공지 티커. 2026-09-10 실측: ``position: fixed``, ``z-index: 105``,
 #: body 직속, 화면 맨 위 40px을 덮는다. 닫기 버튼의 onclick이 ``hideTopNotice()``다.
 TOP_NOTICE_CLOSE = "#topNotice button[onclick^='hideTopNotice']"
@@ -279,6 +282,14 @@ class JinAirAdapter(ChromeAdapter):
             layer = self._open_airport_layer(origin_button, page)
             self._click_airport(layer, origin)
             layer.wait_for(state="hidden", timeout=self.timeout_ms)
+            # 2026-12-22 실측: 출발지를 고르면 레이어가 0.3~0.8초 닫혔다가
+            # 사이트가 도착지용으로 스스로 다시 연다. 닫힌 틈에 도착지 버튼을
+            # 누르면 다시 뜬 레이어가 클릭을 가로채 30초 뒤 죽는다. 다시 뜨는지
+            # 잠깐 기다렸다가 _open_airport_layer가 닫고 새로 열게 한다.
+            try:
+                layer.wait_for(state="visible", timeout=AIRPORT_LAYER_REOPEN_MS)
+            except PlaywrightTimeoutError:
+                pass
 
             _, destination_button = self._itinerary_buttons(page)
             layer = self._open_airport_layer(destination_button, page)
