@@ -28,3 +28,9 @@ def test_exited_chrome_process_is_gone_and_is_not_restarted(tmp_path):
     with pytest.raises(BrowserGoneError, match="Chrome 프로세스가 종료됐다"):
         session.start()
     assert session._playwright is None
+
+
+def test_chrome_output_goes_to_log_next_to_profiles(tmp_path):
+    session = _session(tmp_path)
+    assert session.chrome_log == tmp_path / "logs" / "chrome-profile.log"
+    assert session._chrome_log_tail() == ""

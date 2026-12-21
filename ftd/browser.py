@@ -92,6 +92,9 @@ class ChromeSession:
         self._page: Page | None = None
         self._process: subprocess.Popen | None = None
         self._crashed = False
+        # Chrome 자체 stderr. 시작 실패 원인을 남기려고 버리지 않는다.
+        self.chrome_log = self.profile_dir.parent / "logs" / f"chrome-{self.profile_dir.name}.log"
+        self._chrome_log_file = None
 
     # ------------------------------------------------------------------
     # 수명주기
@@ -149,6 +152,11 @@ class ChromeSession:
         self._playwright = sync_playwright().start()
         self.profile_dir.mkdir(parents=True, exist_ok=True)
         port = self._free_debug_port()
+        self.chrome_log.parent.mkdir(parents=True, exist_ok=True)
+        self._chrome_log_file = self.chrome_log.open("a", encoding="utf-8")
+        self._chrome_log_file.write(f"\n=== {utc_now()} Chrome 시작 {self.start_url}\n")
+        self._chrome_log_file.flush()
+        self._chrome_log_start = self._chrome_log_file.tell()
         self._process = subprocess.Popen(
             [
                 self._chrome_executable(),
@@ -160,8 +168,8 @@ class ChromeSession:
                 "--lang=ko-KR",
                 self.start_url,
             ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stdout=self._chrome_log_file,
+            stderr=subprocess.STDOUT,
         )
         self._connect(f"http://127.0.0.1:{port}")
         self._page.set_default_timeout(self.timeout_ms)
@@ -177,6 +185,7 @@ class ChromeSession:
                     f"일반 Chrome이 시작 중 종료됐다(rc={self._process.returncode}). "
                     f"같은 프로필({self.profile_dir})로 이미 떠 있는 Chrome이 있으면 "
                     "새 프로세스는 URL만 넘기고 바로 끝난다. 그 창을 먼저 닫아라."
+                    f"{self._chrome_log_tail()}"
                 )
             try:
                 self._browser = chromium.connect_over_cdp(endpoint, timeout=1_000)
@@ -185,7 +194,9 @@ class ChromeSession:
                 last_error = exc
                 time.sleep(0.1)
         else:
-            raise AdapterError(f"일반 Chrome DevTools 연결 실패: {last_error}")
+            raise AdapterError(
+                f"일반 Chrome DevTools 연결 실패: {last_error}{self._chrome_log_tail()}"
+            )
 
         if not self._browser.contexts:
             raise AdapterError("일반 Chrome에 기본 browser context가 없다")
@@ -194,6 +205,20 @@ class ChromeSession:
             self._context.pages[0] if self._context.pages else self._context.new_page()
         )
         self._page.on("crash", self._mark_crashed)
+
+    def _chrome_log_tail(self, lines: int = 15) -> str:
+        """이번 시작 이후 Chrome이 남긴 출력의 끝부분(오류 메시지에 붙인다)."""
+        if self._chrome_log_file is None:
+            return ""
+        try:
+            self._chrome_log_file.flush()
+            with self.chrome_log.open(encoding="utf-8", errors="replace") as f:
+                f.seek(self._chrome_log_start)
+                tail = f.read().splitlines()[-lines:]
+        except OSError:
+            return ""
+        body = "\n".join(tail) if tail else "(출력 없음)"
+        return f"\nChrome 출력({self.chrome_log}) 끝부분:\n{body}"
 
     def close(self) -> None:
         try:
@@ -217,6 +242,9 @@ class ChromeSession:
         self._context = None
         self._browser = None
         self._process = None
+        if self._chrome_log_file is not None:
+            self._chrome_log_file.close()
+            self._chrome_log_file = None
         self._playwright = None
 
     # ------------------------------------------------------------------
