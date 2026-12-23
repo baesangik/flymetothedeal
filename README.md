@@ -329,7 +329,9 @@ cp systemd/flymetothedeal-collect.* ~/.config/systemd/user/ && systemctl --user 
 스크립트가 보강 수집을 다시 돌려 그 결과로 성공을 정한다. 커밋되지 않은 변경이
 있으면 진단만 한다. 보고는 `data/logs/repair_YYYYMMDD.log`에 남는다.
 
-API 키가 아니라 구독 로그인을 쓴다. 로그인이 풀리면 `claude auth login`을 다시 한다.
+API 키가 아니라 구독을 쓴다. `claude auth login`은 써도 연장되지 않고 약 4주면 끝나므로,
+`claude setup-token`으로 만든 1년 토큰을 `~/.config/flymetothedeal/claude.token`(600)에 둔다.
+이 파일이 있으면 로그인보다 먼저 쓴다.
 같은 날 다시 시키려면 그날 보고 파일을 옮긴 뒤 `systemctl --user start flymetothedeal-repair`.
 끄려면 `~/.config/systemd/user/flymetothedeal-repair.service`를 지우고 `systemctl --user daemon-reload`.
 

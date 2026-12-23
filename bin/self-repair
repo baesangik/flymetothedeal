@@ -1,13 +1,19 @@
 #!/usr/bin/env bash
 # 보강 수집까지 실패했을 때 Claude Code를 한 번 불러 원인을 고치게 한다.
 # flymetothedeal-catchup.service의 OnFailure가 부른다. 성공한 날에는 돌지 않는다.
-# API 키가 아니라 `claude auth login`으로 로그인한 구독을 쓴다.
+# API 키가 아니라 구독을 쓴다. `claude setup-token`의 1년 토큰 파일이 있으면 그것을,
+# 없으면 `claude auth login`의 로그인(약 4주)을 쓴다.
 set -uo pipefail
 
 project_dir=/home/baesangik/Desktop/flymetothedeal
 cd "$project_dir" || exit 1
 claude_bin="$HOME/.local/bin/claude"
 unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
+token_file="$HOME/.config/flymetothedeal/claude.token"
+if [[ -s "$token_file" ]]; then
+    CLAUDE_CODE_OAUTH_TOKEN=$(tr -d '[:space:]' <"$token_file")
+    export CLAUDE_CODE_OAUTH_TOKEN
+fi
 
 say() {
     echo "$1"
@@ -70,6 +76,10 @@ BASH_MAX_TIMEOUT_MS=3000000 timeout --kill-after=30s 75m \
     </dev/null 2>&1 | tee -a "$report"
 claude_rc=${PIPESTATUS[0]}
 after=$(git rev-parse HEAD)
+
+if [[ "$claude_rc" != 0 ]] && grep -q 'Failed to authenticate' "$report"; then
+    say "Claude 로그인이 만료되어 고치지 못했습니다. claude setup-token으로 토큰을 다시 만드세요."
+fi
 
 {
     echo
