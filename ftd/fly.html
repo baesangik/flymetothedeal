@@ -10,12 +10,14 @@
     --bg: #fff; --fg: #000; --mute: #777; --line: rgba(0,0,0,.16);
     --panel: rgba(255,255,255,.62);
     --sea: #f6f6f6; --grat: #ececec; --land: #e3e3e3; --hi: #c4c4c4; --limb: #e6e6e6;
+    --cold: #1769e0; --mid: #ececec; --hot: #d8342c;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #000; --fg: #fff; --mute: #888; --line: rgba(255,255,255,.2);
       --panel: rgba(0,0,0,.55);
       --sea: #0a0a0a; --grat: #141414; --land: #1b1b1b; --hi: #3b3b3b; --limb: #1a1a1a;
+      --cold: #1f78ff; --mid: #262626; --hot: #e5352b;
     }
   }
   * { box-sizing: border-box; border-radius: 0 !important; }
@@ -82,23 +84,35 @@
   .mon h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; text-align: center; }
   .days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; text-align: center; }
   .days > span { color: var(--mute); font-size: 11px; padding-bottom: 2px; }
-  .day { padding: 0; aspect-ratio: 1; display: flex; flex-direction: column; align-items: center;
-    justify-content: center; font-size: 12px; line-height: 1.15; font-variant-numeric: tabular-nums;
-    cursor: pointer; background: color-mix(in srgb, var(--fg) var(--a, 0%), transparent); }
-  .day small { font-size: 9px; opacity: .8; }
-  .day:disabled { color: var(--mute); opacity: .45; cursor: inherit; }
-  .l1 { --a: 5%; } .l2 { --a: 14%; } .l3 { --a: 28%; }
-  .l4 { --a: 66%; color: var(--bg); } .l5 { --a: 94%; color: var(--bg); }
-  .day.stay { box-shadow: inset 0 -3px 0 #e5484d; }
-  .day[aria-pressed="true"], .day:focus-visible { outline: 2px solid #e5484d; outline-offset: -2px; }
-  .legend { display: flex; align-items: center; gap: 3px; padding: 0 12px 12px; color: var(--mute); font-size: 12px; }
-  .legend i { width: 12px; height: 12px; background: color-mix(in srgb, var(--fg) var(--a), transparent); }
-  .legend span:first-child { margin-right: 4px; } .legend i + span { margin-left: 4px; }
-  @media (max-width: 480px) {
-    .mon { padding: 10px 6px; } .days { gap: 1px; } .day small { display: none; }
-  }
+  .day { position: relative; padding: 0; aspect-ratio: 1; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; font-size: 12px; line-height: 1.15;
+    font-variant-numeric: tabular-nums; cursor: pointer;
+    background: color-mix(in oklab, var(--hue, var(--mid)) var(--k, 0%), var(--mid)); }
+  .day.cold { --hue: var(--cold); } .day.hot { --hue: var(--hot); }
+  .day.deep { color: #fff; }
+  .day small { font-size: 9px; }
+  .day.off { background: transparent; color: var(--mute); }
+  .day:disabled { background: transparent; color: var(--mute); opacity: .4; cursor: inherit; }
+  /* 여정 테두리: 출발 칸에서 열리고 복귀 칸에서 닫힌다. 칸 사이 틈까지 이어 그린다. */
+  .day.in::after { content: ""; position: absolute; inset: -2px; pointer-events: none; z-index: 1;
+    border: solid var(--fg); border-width: 2px 0; }
+  .day.in.from::after { border-left-width: 2px; } .day.in.to::after { border-right-width: 2px; }
+  .day.anchor { background: var(--fg); color: var(--bg); }
+  .day:focus-visible { outline: 2px solid var(--fg); outline-offset: 1px; z-index: 2; }
+  .legend { display: flex; align-items: center; gap: 8px; padding: 0 12px 12px; color: var(--mute); font-size: 12px;
+    font-variant-numeric: tabular-nums; }
+  .legend i { flex: 1; height: 6px; background: linear-gradient(90deg in oklab, var(--cold), var(--mid), var(--hot)); }
   .s { color: var(--mute); font-size: 13px; }
   .foot { padding: 10px 12px; color: var(--mute); font-size: 12px; border-top: 1px solid var(--line); }
+  .recs { border-top: 1px solid var(--line); }
+  .recs .row button { padding: 10px 6px; font-size: 13px; line-height: 1.5; font-variant-numeric: tabular-nums; }
+  .recs .row button[aria-pressed="true"] .s { color: inherit; }
+  @media (max-width: 480px) {
+    .mon { padding: 10px 6px; } .days { gap: 2px 1px; } .day { font-size: 11px; }
+    .day small { font-size: 8px; letter-spacing: -.04em; }
+    .day.in::after { inset: -2px -1px; }
+    .recs .row button { font-size: 12px; padding: 9px 2px; } .recs .s { font-size: 12px; }
+  }
 </style>
 </head>
 <body>
@@ -198,7 +212,7 @@ const won = (n) => n.toLocaleString("ko-KR") + "원";
 const nights = (n) => n ? `${n}박 ${n + 1}일` : "당일";
 const iso = (y, m, d) => `${y}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 const PAGE = 20;
-let result = null; // { rows, carriers, at, soon, picked }
+let result = null; // { all, rows, trips, params, carriers, at, soon }
 
 $("#go").onclick = async () => {
   if (!KR.length) return;
@@ -223,10 +237,8 @@ $("#go").onclick = async () => {
     if (!r.ok) throw new Error(j.detail ? JSON.stringify(j.detail) : r.status);
     const rows = j.destinations.flatMap((d) => d.journeys);
     if (!rows.length) { out.innerHTML = '<div class="panel msg">조건에 맞는 가격이 없습니다.</div>'; return; }
-    const byPrice = (a, b) => a.total_amount - b.total_amount || a.depart_date.localeCompare(b.depart_date);
-    const byDate = (a, b) => a.depart_date.localeCompare(b.depart_date) || a.total_amount - b.total_amount;
-    rows.sort(soon ? byDate : byPrice);
-    result = { rows, soon, carriers: j.carrier_names, at: j.latest_observed_at, picked: null };
+    result = { all: rows, rows, soon, params: p, trips: j.trips, carriers: j.carrier_names, at: j.latest_observed_at };
+    sortRows(rows);
     out.innerHTML = '<div class="panel" id="cal"></div><div id="cities" style="margin-top:12px"></div>';
     renderCalendar();
     renderCities();
@@ -234,6 +246,12 @@ $("#go").onclick = async () => {
     out.innerHTML = `<div class="panel msg">실패: ${String(e.message || e).replace(/</g, "&lt;")}</div>`;
   } finally { $("#go").disabled = false; }
 };
+
+function sortRows(rows) {
+  const byPrice = (a, b) => a.total_amount - b.total_amount || a.depart_date.localeCompare(b.depart_date);
+  const byDate = (a, b) => a.depart_date.localeCompare(b.depart_date) || a.total_amount - b.total_amount;
+  rows.sort(result.soon ? byDate : byPrice);
+}
 
 // ── 도시별 결과 ──
 function item(x, title) {
@@ -251,7 +269,6 @@ function renderCities() {
   // 이미 정렬된 목록을 훑으므로 도시 순서도 각 도시의 첫 일정 순서(기본 최저가순)가 된다.
   const cities = new Map();
   for (const x of result.rows) {
-    if (result.picked && x.depart_date !== result.picked) continue;
     const name = NAMES[x.route[1]] || x.route[1];
     if (!cities.has(name)) cities.set(name, []);
     cities.get(name).push(x);
@@ -285,59 +302,134 @@ function renderCities() {
     box.append(el);
   }
   const at = result.at ? result.at.slice(0, 16).replace("T", " ") + " UTC" : "-";
-  box.insertAdjacentHTML("beforeend", `<div class="foot" style="border:0">출발일마다 가장 싼 일정 1건. 왕복 달력 가격의 합(추정). 최근 수집 ${at}</div>`);
+  box.insertAdjacentHTML("beforeend", `<div class="foot" style="border:0">${result.rows === result.all ? "출발일마다 가장 싼 일정 1건. " : ""}왕복 달력 가격의 합(추정). 최근 수집 ${at}</div>`);
 }
 
-// ── 달력: 칸 = 그날 출발하는 왕복 최저가, 진할수록 싸다 ──
+// ── 달력: 여정 전체(왕복 총액) 히트맵 ──
+// 처음엔 칸 = 그날 떠나거나 돌아오는 여정의 최저 총액. 한 날을 고르면 칸 = 그날과 짝지은 왕복 총액
+// (앞쪽은 출발일, 뒤쪽은 복귀일)이 된다. 두 번째 날을 고르면 그 여정만 목록에 남는다.
 function renderCalendar() {
-  const low = new Map();
-  for (const x of result.rows) {
-    const c = low.get(x.depart_date);
-    if (!c || x.total_amount < c.total_amount) low.set(x.depart_date, x);
+  const trips = result.trips.map(([from, to, total, visit]) => ({ from, to, total, visit }))
+    .sort((a, b) => a.total - b.total || a.from.localeCompare(b.from) || a.to.localeCompare(b.to));
+  const touching = new Map(); // 날짜 → 그날 떠나거나 돌아오는 여정(싼 순)
+  for (const t of trips) for (const d of new Set([t.from, t.to])) {
+    if (!touching.has(d)) touching.set(d, []);
+    touching.get(d).push(t);
   }
-  // 비싼 며칠이 색을 다 차지하지 않게 금액이 아니라 순위(하위 10·25·50·75%)로 나눈다.
-  const sorted = [...low.values()].map((x) => x.total_amount).sort((a, b) => a - b);
-  const cut = [.1, .25, .5, .75].map((q) => sorted[Math.floor((sorted.length - 1) * q)]);
-  const level = (v) => { const i = cut.findIndex((c) => v <= c); return i < 0 ? 1 : 5 - i; };
+  const best = new Map([...touching].map(([d, list]) => [d, list[0]]));
 
-  const days = [...low.keys()].sort();
+  // 추천 여정: 출발하는 달마다 가장 싼 것 1개, 서로 겹치지 않게 싼 것부터.
+  const recs = [], months = new Set();
+  for (const t of trips) {
+    const mon = t.from.slice(0, 7);
+    if (months.has(mon) || recs.some((r) => t.from <= r.to && r.from <= t.to)) continue;
+    months.add(mon); recs.push(t);
+  }
+
+  const days = [...best.keys()].sort();
   let [y, m] = days[0].split("-").map(Number); m--;
   const [ey, em] = days.at(-1).split("-").map(Number);
   const count = Math.max(2, (ey - y) * 12 + em - 1 - m + 1);
-  const cheap = []; // 달마다 싼 날(진한 두 단계) 수
+  const head = [...DOW].map((d) => `<span>${d}</span>`).join("");
   let html = "";
   for (let i = 0; i < count; i++) {
-    let n = 0, cells = [...DOW].map((d) => `<span>${d}</span>`).join("");
+    let cells = head;
     const lead = new Date(y, m, 1).getDay(), last = new Date(y, m + 1, 0).getDate();
     for (let d = 1; d <= last; d++) {
-      const key = iso(y, m, d), x = low.get(key), at = d === 1 ? ` style="grid-column:${lead + 1}"` : "";
-      if (!x) { cells += `<button class="day" data-d="${key}" disabled${at}>${d}</button>`; continue; }
-      const l = level(x.total_amount); if (l >= 4) n++;
-      cells += `<button class="day l${l}" data-d="${key}" aria-pressed="false" aria-label="${fmt(key)} 출발 최저 ${won(x.total_amount)}" title="${fmt(key)} 출발 최저 ${won(x.total_amount)}"${at}>${d}<small>${(x.total_amount / 10000).toFixed(1)}</small></button>`;
+      const key = iso(y, m, d);
+      cells += `<button class="day" data-d="${key}"${best.has(key) ? "" : " disabled"}${d === 1 ? ` style="grid-column:${lead + 1}"` : ""}><span>${d}</span><small></small></button>`;
     }
-    cheap.push(n);
     html += `<div class="mon"><h2>${y}년 ${m + 1}월</h2><div class="days">${cells}</div></div>`;
     if (++m > 11) { m = 0; y++; }
   }
-  $("#cal").innerHTML = `<div class="cal-bar"><span id="cal-t"></span><span>
-      <button id="cal-x" hidden>날짜 해제</button><button id="cal-p" aria-label="이전 달">←</button><button id="cal-n" aria-label="다음 달">→</button></span></div>
+  const chips = recs.slice(0, 3);
+  $("#cal").innerHTML = `<div class="cal-bar"><span id="cal-t"></span><span style="white-space:nowrap">
+      <button id="cal-x" hidden>해제</button><button id="cal-p" aria-label="이전 달">←</button><button id="cal-n" aria-label="다음 달">→</button></span></div>
     <div class="cal">${html}</div>
-    <div class="legend"><span>비쌈</span>${[1, 2, 3, 4, 5].map((l) => `<i class="l${l}"></i>`).join("")}<span>쌈</span></div>`;
+    <div class="legend"><span id="lo"></span><i></i><span id="hi"></span></div>
+    <div class="recs" aria-label="추천 여정"><div class="row">${chips.map((t) =>
+      `<button aria-pressed="false">${fmt(t.from)} – ${fmt(t.to)}<br><span class="s">${NAMES[t.visit] || t.visit}</span> <b>${won(t.total)}</b></button>`).join("")}</div></div>`;
 
   const cal = $(".cal"), step = () => cal.clientWidth / 2;
-  const pick = (d) => {
-    result.picked = d;
-    const x = d && low.get(d);
-    cal.querySelectorAll(".day").forEach((b) => {
-      if (!b.disabled) b.setAttribute("aria-pressed", b.dataset.d === d);
-      b.classList.toggle("stay", !!x && b.dataset.d > d && b.dataset.d <= x.last_date);
-    });
-    $("#cal-t").textContent = x ? `${fmt(d)} 출발 · 최저 ${won(x.total_amount)}` : "출발일별 최저가 (만원)";
-    $("#cal-x").hidden = !d;
+  const cells = [...cal.querySelectorAll(".day")];
+  const man = (n) => (n / 10000).toFixed(1);
+  const say = (t) => `${fmt(t.from)} – ${fmt(t.to)} · ${NAMES[t.visit] || t.visit} ${won(t.total)}`;
+  let anchor = null, trip = null, shown = best, request = 0;
+
+  // 색은 금액 순위로 정한다. 비싼 며칠이 색을 다 차지하지 않는다. 가운데 값은 배경에 묻힌다.
+  function paint() {
+    shown = best;
+    if (anchor) {
+      shown = new Map();
+      for (const t of touching.get(anchor)) if (t.from !== t.to) shown.set(t.from === anchor ? t.to : t.from, t);
+    }
+    const sorted = [...shown.values()].map((t) => t.total).sort((a, b) => a - b);
+    const rank = new Map(); sorted.forEach((v, i) => rank.has(v) || rank.set(v, i / Math.max(1, sorted.length - 1)));
+    for (const c of cells) {
+      const d = c.dataset.d, t = shown.get(d);
+      c.classList.remove("cold", "hot", "deep", "off", "anchor");
+      if (c.disabled) continue;
+      c.lastChild.textContent = anchor && t ? man(t.total) : "";
+      c.classList.toggle("anchor", d === anchor);
+      if (!t) { c.classList.toggle("off", d !== anchor); c.setAttribute("aria-label", fmt(d)); continue; }
+      const r = rank.get(t.total), k = Math.abs(r * 2 - 1);
+      c.classList.add(r < .5 ? "cold" : "hot");
+      c.classList.toggle("deep", k > .75);
+      c.style.setProperty("--k", `${Math.round(k * 100)}%`);
+      c.setAttribute("aria-label", say(t));
+    }
+    $("#lo").textContent = sorted.length ? won(sorted[0]) : "";
+    $("#hi").textContent = sorted.length ? won(sorted.at(-1)) : "";
+    $("#cal-x").hidden = !anchor;
+    $("#cal").querySelectorAll(".recs button").forEach((b, i) =>
+      b.setAttribute("aria-pressed", !!trip && chips[i].from === trip.from && chips[i].to === trip.to));
+    outline();
+  }
+  // 테두리: 가리키는 여정 > 고른 여정 > 고른 날의 최저 여정 > 추천 여정들
+  function outline(hover) {
+    const list = hover ? [hover] : trip ? [trip] : anchor ? [best.get(anchor)] : recs;
+    for (const c of cells) {
+      const d = c.dataset.d, t = list.find((t) => t.from <= d && d <= t.to);
+      c.classList.toggle("in", !!t);
+      c.classList.toggle("from", !!t && t.from === d);
+      c.classList.toggle("to", !!t && t.to === d);
+      if (!anchor && !c.disabled) c.lastChild.textContent = t && t.from === d ? man(t.total) : "";
+    }
+    $("#cal-t").textContent = hover ? say(hover) : trip ? say(trip)
+      : anchor ? `${fmt(anchor)}에 떠나거나 돌아올 때` : "떠나거나 돌아올 날을 고르세요";
+  }
+
+  async function select(a, t) {
+    const same = a === anchor, id = ++request;
+    anchor = a; trip = t; paint();
+    if (!a) { result.rows = result.all; renderCities(); return; }
+    if (!same || !result.touch) {
+      result.touch = null;
+      const p = new URLSearchParams(result.params); p.set("touch", a);
+      try {
+        const r = await fetch("/api/lowest?" + p);
+        if (!r.ok) throw new Error(r.status);
+        const rows = (await r.json()).destinations.flatMap((d) => d.journeys);
+        if (id !== request) return;
+        sortRows(rows); result.touch = rows;
+      } catch (e) {
+        if (id === request) $("#cal-t").textContent = `목록을 불러오지 못했습니다 (${e.message})`;
+        return;
+      }
+    }
+    result.rows = trip ? result.touch.filter((x) => x.depart_date === trip.from && x.last_date === trip.to) : result.touch;
     renderCities();
-  };
-  $("#cal-t").textContent = "출발일별 최저가 (만원)";
-  $("#cal-x").onclick = () => pick(null);
+  }
+  paint();
+
+  $("#cal-x").onclick = () => select(null, null);
+  $("#cal").querySelectorAll(".recs button").forEach((b, i) => b.onclick = () => {
+    const t = chips[i];
+    if (trip === t) return select(null, null);
+    select(t.from, t);
+    const at = cells.find((c) => c.dataset.d === t.from).closest(".mon");
+    cal.scrollTo({ left: [...cal.children].indexOf(at) * step(), behavior: "smooth" });
+  });
   const move = (n) => cal.scrollTo({ left: (Math.round(cal.scrollLeft / step()) + n) * step(), behavior: "smooth" });
   $("#cal-p").onclick = () => move(-1);
   $("#cal-n").onclick = () => move(1);
@@ -369,13 +461,27 @@ function renderCalendar() {
     }
     from = null;
   };
+  cal.onpointerover = (e) => {
+    if (e.pointerType !== "mouse" || from) return;
+    const b = e.target.closest(".day");
+    outline(b && shown.get(b.dataset.d));
+  };
+  cal.onpointerleave = () => outline();
   cal.onclick = (e) => {
     const b = e.target.closest(".day");
     if (dragged || !b || b.disabled) return;
-    pick(result.picked === b.dataset.d ? null : b.dataset.d);
+    const d = b.dataset.d;
+    if (d === anchor) return select(null, null);
+    if (anchor && !trip && shown.has(d)) return select(anchor, shown.get(d));
+    select(d, null);
   };
 
-  // 싼 날이 가장 많이 모인 연속 두 달을 먼저 보인다. 「빨리」는 첫 달부터.
+  // 가장 싼 여정 30개의 출발·복귀가 가장 많이 모인 연속 두 달을 먼저 보인다. 「빨리」는 첫 달부터.
+  const cheap = Array(count).fill(0), first = days[0].split("-").map(Number);
+  for (const t of trips.slice(0, 30)) for (const d of [t.from, t.to]) {
+    const [yy, mm] = d.split("-").map(Number);
+    cheap[(yy - first[0]) * 12 + mm - first[1]]++;
+  }
   let start = 0;
   if (!result.soon) for (let i = 1; i < count - 1; i++) {
     if (cheap[i] + cheap[i + 1] > cheap[start] + cheap[start + 1]) start = i;

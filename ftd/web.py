@@ -9,7 +9,7 @@ import sqlite3
 import subprocess
 import sys
 from contextlib import closing
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -874,8 +874,19 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
         min_nights: Annotated[int, Query(ge=0, le=365)] = 0,
         max_nights: Annotated[int, Query(ge=0, le=365)] = 14,
         weekend: Annotated[bool, Query(description="금·토·일 안의 일정만")] = False,
+        touch: Annotated[
+            date | None, Query(description="이날 떠나거나 돌아오는 일정만, 날짜 짝마다 1건")
+        ] = None,
     ) -> dict[str, Any]:
-        """목적지 1곳 왕복을 목적지·출발일마다 최저 1건씩 돌려준다."""
+        """목적지 1곳 왕복을 목적지·출발일마다 최저 1건씩 돌려준다.
+
+        ``trips``는 목적지를 통틀어 출발일·복귀일 짝마다의 최저 총액이다(달력용).
+        """
+        if touch:
+            # 닿을 수 있는 날짜만 읽는다. 사용자가 정한 기간보다 넓히지는 않는다.
+            reach = timedelta(days=max_nights)
+            date_from = max(filter(None, (date_from, touch - reach)))
+            date_to = min(filter(None, (date_to, touch + reach)))
         origin_codes = _normalize_iata_list(origins, "origins")
         candidate_codes = _normalize_iata_list(candidates, "candidates")
         all_codes = tuple(dict.fromkeys(origin_codes + candidate_codes))
@@ -920,8 +931,8 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
                 fares = itinerary.load_fares(conn, itinerary.JourneyQuery(
                     legs=tuple(legs.values()), _allow_ground_gaps=True
                 ))
-            found = itinerary.lowest_by_departure(
-                fares, path_queries, weekend_only=weekend
+            found, pairs = itinerary.lowest_by_departure(
+                fares, path_queries, weekend_only=weekend, touch=touch
             )
         except FileNotFoundError as exc:
             raise HTTPException(status_code=503, detail="가격 DB가 아직 없습니다.") from exc
@@ -954,6 +965,10 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
                     ],
                 }
                 for visit, lows in found.items()
+            ],
+            "trips": [
+                [depart.isoformat(), back.isoformat(), total, visit]
+                for (depart, back), (total, visit) in sorted(pairs.items())
             ],
             "carrier_names": CARRIER_NAMES,
             "latest_observed_at": max(observed) if observed else None,

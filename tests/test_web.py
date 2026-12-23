@@ -130,7 +130,7 @@ def test_index_is_simple_lowest_fare_search(web_client):
     for label in ("알빠노", "n박 n일", "당일치기", "주말", "구간선택", "빨리", "어디든지", "검색"):
         assert label in text
     assert "/api/lowest" in text
-    for part in ("다음 최저가", "출발일별 최저가"):
+    for part in ("다음 최저가", "추천 여정"):
         assert part in text
 
 
@@ -156,6 +156,31 @@ def test_lowest_gives_the_cheapest_round_trip_per_departure(web_client):
         assert journey["route"] == ["ICN", "KIX", "ICN"]
         assert len(journey["obs_ids"]) == 2 and all(journey["obs_ids"])
         assert all(day > journey["last_date"] for day in journey["same_price_returns"])
+
+
+def test_lowest_trips_and_touch_agree_with_the_itinerary_search(web_client):
+    """날짜 짝마다의 총액과 touch 조회가 기존 조합 검색과 같은 값이어야 한다."""
+    common = {"origins": "ICN", "candidates": "KIX", "min_nights": 2, "max_nights": 7}
+    window = {"date_from": "2026-10-01", "date_to": "2026-10-20"}
+    trips = {
+        (depart, back): total
+        for depart, back, total, _ in web_client.get(
+            "/api/lowest", params={**common, **window}).json()["trips"]
+    }
+    reference = web_client.get("/api/legend-itinerary", params={
+        **common, **window, "destinations": "ICN", "max_visits": 1, "limit": 200,
+    }).json()
+    assert reference["n_combinations"] == len(trips) <= 200
+    assert trips == {
+        (j["depart_date"], j["last_date"]): j["total_amount"] for j in reference["journeys"]
+    }
+
+    day = "2026-10-10"
+    [city] = web_client.get(
+        "/api/lowest", params={**common, **window, "touch": day}).json()["destinations"]
+    got = {(j["depart_date"], j["last_date"]): j["total_amount"] for j in city["journeys"]}
+    assert got == {pair: total for pair, total in trips.items() if day in pair}
+    assert {pair.index(day) for pair in got} == {0, 1}
 
 
 def test_lowest_weekend_stays_within_friday_to_sunday(web_client):
