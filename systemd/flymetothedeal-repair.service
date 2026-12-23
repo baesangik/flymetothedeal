@@ -1,0 +1,14 @@
+# 보강 수집까지 실패했을 때만 Claude Code(구독 로그인)를 불러 고친다. 타이머 없음.
+# flymetothedeal-catchup.service의 OnFailure가 부른다.
+# 설치: cp systemd/flymetothedeal-repair.service ~/.config/systemd/user/ && systemctl --user daemon-reload
+[Unit]
+Description=flymetothedeal 수집 실패 자동 수리
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h/Desktop/flymetothedeal
+ExecStart=%h/Desktop/flymetothedeal/bin/self-repair
+Nice=10
+# Claude 75분 + 보강 수집 최대 2시간
+TimeoutStartSec=3h30min

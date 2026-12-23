@@ -322,6 +322,21 @@ cp systemd/flymetothedeal-collect.* ~/.config/systemd/user/ && systemctl --user 
 상태와 로그는 `systemctl --user list-timers flymetothedeal-collect.timer`,
 `journalctl --user -u flymetothedeal-collect`로 본다.
 
+### 실패했을 때 자동 수리
+
+06:00 보강 수집까지 실패하면 `flymetothedeal-repair.service`가 `bin/self-repair`를
+돌린다. Claude Code를 하루 한 번 불러 원인을 고치고 커밋하게 한 뒤(push는 안 함),
+스크립트가 보강 수집을 다시 돌려 그 결과로 성공을 정한다. 커밋되지 않은 변경이
+있으면 진단만 한다. 보고는 `data/logs/repair_YYYYMMDD.log`에 남는다.
+
+API 키가 아니라 구독 로그인을 쓴다. 로그인이 풀리면 `claude auth login`을 다시 한다.
+같은 날 다시 시키려면 그날 보고 파일을 옮긴 뒤 `systemctl --user start flymetothedeal-repair`.
+끄려면 `~/.config/systemd/user/flymetothedeal-repair.service`를 지우고 `systemctl --user daemon-reload`.
+
+```bash
+cp systemd/flymetothedeal-repair.service ~/.config/systemd/user/ && systemctl --user daemon-reload
+```
+
 진에어 파서는 저장된 실제 왕복 달력 응답 fixture로 검증한다. 테스트 실행 중에는
 라이브 항공사 호출이나 `data/` 아래 실제 DB 적재를 하지 않는다.
 

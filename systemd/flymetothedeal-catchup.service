@@ -6,6 +6,8 @@ Description=flymetothedeal 항공권 가격 보강 수집
 After=graphical-session.target
 # 정기 수집이 아직 돌고 있으면 끝난 뒤에 시작한다(수집 락은 겹치면 바로 실패한다).
 After=flymetothedeal-collect.service
+# 보강까지 실패하면 Claude가 하루 한 번 원인을 고친다(bin/self-repair).
+OnFailure=flymetothedeal-repair.service
 
 [Service]
 Type=oneshot
