@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# 가격 DB 사본을 오라클 웹(fly.kyabe.me)에 보낸다. bin/collect-all이 끝날 때 flymetothedeal-publish.service로 부른다.
+# 수집 DB는 읽기만 한다. rsync가 임시 파일에 다 받은 뒤 이름을 바꾸므로 웹은 반쯤 받은 DB를 보지 않는다.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+tmp=$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/ftd-publish.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+.venv/bin/python - "$tmp/ftd.db" <<'PY'
+import sqlite3
+import sys
+
+src = sqlite3.connect("file:data/ftd.db?mode=ro", uri=True)
+src.execute("VACUUM INTO ?", (sys.argv[1],))  # WAL이 아닌 파일 하나로 나온다
+dst = sqlite3.connect(sys.argv[1])
+if dst.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+    sys.exit("사본이 깨졌다. 보내지 않는다")
+if not dst.execute("SELECT EXISTS (SELECT 1 FROM price_obs)").fetchone()[0]:
+    sys.exit("사본에 가격이 없다. 보내지 않는다")
+PY
+chmod 644 "$tmp/ftd.db"
+rsync -tpz --timeout=60 "$tmp/ftd.db" oracle:/var/lib/ftd/ftd.db
+echo "오라클로 DB를 보냄 ($(stat -c %s "$tmp/ftd.db") 바이트)"

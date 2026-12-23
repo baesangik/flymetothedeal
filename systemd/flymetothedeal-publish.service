@@ -1,0 +1,15 @@
+# 가격 DB 사본을 오라클 웹(fly.kyabe.me)에 보낸다. 타이머 없이 bin/collect-all이 끝날 때 부른다.
+# 설치: cp systemd/flymetothedeal-publish.service ~/.config/systemd/user/ && systemctl --user daemon-reload
+[Unit]
+Description=flymetothedeal 가격 DB를 오라클 웹으로 보내기
+StartLimitIntervalSec=2h
+StartLimitBurst=6
+
+[Service]
+Type=oneshot
+ExecStart=%h/Desktop/flymetothedeal/bin/publish-db
+ExecStopPost=/bin/sh -c '[ "$SERVICE_RESULT" = success ] || notify-send --urgency=critical "Fly Me to the Deal" "오라클로 가격 DB를 보내지 못했습니다. journalctl --user -u flymetothedeal-publish"'
+Restart=on-failure
+RestartSec=5min
+Nice=10
+TimeoutStartSec=20min

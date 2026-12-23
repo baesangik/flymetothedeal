@@ -53,6 +53,11 @@ fi
 .venv/bin/python -m ftd.collect_all "$@" 2>&1 | tee -a "$log_file" "$run_out"
 collect_rc=${PIPESTATUS[0]}
 
+# 일부 노선이 실패해도 새 관측은 쌓였으므로 결과와 상관없이 오라클 웹(fly.kyabe.me)에 DB를 보낸다.
+# 별도 유닛이라 전송 실패는 거기서 다시 시도하고, 수집의 종료 코드는 바꾸지 않는다.
+systemctl --user start --no-block flymetothedeal-publish.service ||
+    echo "오라클로 DB 보내기를 시작하지 못했다" | tee -a "$log_file"
+
 # 노선 조사에서 새로 생기거나 사라진 노선이 있으면 데스크톱 알림으로 알린다.
 # 수집 대상에는 이미 자동 반영됐고, 알림은 사람이 알아 두라는 용도다.
 route_changes=$(grep -E '^  (새 노선|사라진 노선) ' "$run_out")

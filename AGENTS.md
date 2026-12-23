@@ -54,6 +54,7 @@
 | `tests/` | 단위·계약 테스트 |
 | `tests/fixtures/raw/` | 실제 응답을 저장한 테스트 fixture |
 | `systemd/` | 매일 자동 수집(04:00 `collect`)과 보강 수집(06:00 `catchup`, `collect-all --catch-up`: 오늘 관측 없는 노선만) 사용자 유닛 원본. `~/.config/systemd/user/`에 복사해 쓴다 |
+| `oracle/` / `bin/publish-db` | 공개 웹(fly.kyabe.me)은 오라클에서 DB 사본을 읽는다. 웹 코드를 고치면 `oracle/deploy.sh`로 배포하고, DB는 수집이 끝날 때 `flymetothedeal-publish.service`가 보낸다 |
 | `legacy/` | 구 fli/Google Flights 수집기와 그 테스트·픽스처. 참고용 보관이며 유지보수하지 않고, `pytest` 수집 대상도 아니다 |
 
 새 파일을 추가하기 전에 위 책임 중 하나에 들어갈 수 있는지 먼저 확인한다.

@@ -33,7 +33,8 @@
 | `ftd/itinerary.py` | 다구간·레전드 동선 조합. 순수함수 `search`와 DB 로더 `load_fares` |
 | `ftd/collect_all.py` | 등록된 모든 항공사 어댑터를 순차 실행하는 진입점 |
 | `ftd/web.py` / `ftd/web.html` | 저장된 최신 가격과 여정 조합을 읽기 전용으로 조회하는 FastAPI/화면 |
-| `systemd/` | 매일 새벽 자동 수집 사용자 타이머 |
+| `systemd/` | 매일 새벽 자동 수집 사용자 타이머, 수집 뒤 DB 전송 유닛 |
+| `oracle/` | 공개 웹(fly.kyabe.me)의 오라클 유닛과 배포 스크립트 |
 
 DB 파일은 `data/ftd.db`다.
 
@@ -281,6 +282,22 @@ Enter를 누를 때까지 열린다. 터미널에서는 아래처럼 같은 작�
 
 ```bash
 .venv/bin/python -m ftd.collect_all
+```
+
+## 공개 웹 (fly.kyabe.me)
+
+2026-12-24부터 오라클에서 돈다. 수집은 홈서버가 하고, 웹은 DB 사본만 읽는다.
+
+- 웹 코드(`ftd/web.py`, `ftd/fly.html` 등)를 고친 뒤: `oracle/deploy.sh`
+- DB 전송: `bin/collect-all`이 끝날 때마다 `flymetothedeal-publish.service`가
+  `bin/publish-db`를 돌린다. 손으로 보내려면 `systemctl --user start flymetothedeal-publish`.
+  실패하면 5분마다 다시 시도한다.
+- 오라클 유닛은 `ftd-web`(127.0.0.1:8077)과 `ftd-web-tunnel`, DB 사본은 `/var/lib/ftd/ftd.db`.
+- 홈서버로 되돌리려면 `systemctl --user enable --now ftd-web ftd-web-tunnel`로 켠 뒤
+  오라클에서 `sudo systemctl disable --now ftd-web-tunnel`.
+
+```bash
+cp systemd/flymetothedeal-publish.service ~/.config/systemd/user/ && systemctl --user daemon-reload
 ```
 
 ## 매일 자동 수집

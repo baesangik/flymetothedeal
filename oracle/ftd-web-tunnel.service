@@ -1,0 +1,23 @@
+# 오라클 /etc/systemd/system/ftd-web-tunnel.service (oracle/deploy.sh가 설치)
+[Unit]
+Description=flymetothedeal Cloudflare Tunnel (fly.kyabe.me)
+After=network-online.target ftd-web.service
+Wants=network-online.target ftd-web.service
+
+[Service]
+User=ftd
+Group=ftd
+ExecStart=/usr/local/bin/cloudflared tunnel --no-autoupdate --grace-period 5s --config /etc/ftd/cloudflared.yml run
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+Nice=10
+CPUQuota=50%
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

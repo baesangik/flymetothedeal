@@ -1,0 +1,26 @@
+# 오라클 /etc/systemd/system/ftd-web.service (oracle/deploy.sh가 설치)
+[Unit]
+Description=flymetothedeal 최저가탐색 웹 (읽기 전용, 127.0.0.1:8077)
+After=network.target
+
+[Service]
+User=ftd
+Group=ftd
+WorkingDirectory=/opt/ftd
+Environment=PYTHONPATH=/opt/ftd/lib
+ExecStart=/usr/bin/python3 -m ftd.web --host 127.0.0.1 --port 8077 --db /var/lib/ftd/ftd.db
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+
+# diphy보다 뒤로
+Nice=10
+CPUQuota=100%
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

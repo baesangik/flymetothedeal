@@ -1,0 +1,5 @@
+# 오라클 웹 실행에 필요한 것만 고정한다. 수집용 playwright는 넣지 않는다 (oracle/deploy.sh가 읽음)
+fastapi==0.116.2
+starlette==0.48.0
+uvicorn==0.52.4
+pydantic==2.13.5

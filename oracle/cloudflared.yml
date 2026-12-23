@@ -1,0 +1,6 @@
+tunnel: 1be4f315-f319-4fd0-aff0-b22a835c1a37
+credentials-file: /etc/ftd/tunnel.json
+ingress:
+  - hostname: fly.kyabe.me
+    service: http://127.0.0.1:8077
+  - service: http_status:404
