@@ -13,7 +13,7 @@ import pytest
 from ftd import db
 from ftd.adapter import RawCapture
 from ftd.jinair_adapter import JinAirAdapter
-from ftd.web import AIRPORT_NAME_FALLBACK, CARRIER_NAMES, _airport, create_app
+from ftd.web import AIRPORT_NAME_FALLBACK, CARRIER_NAMES, INDEX_HTML, _airport, create_app
 
 RAW = Path(__file__).parent / "fixtures" / "raw"
 OUT = RAW / "jinair_icnkix_rt_20260909.json"
@@ -43,6 +43,11 @@ def test_carrier_names_include_registered_adapters():
         "ZE": "이스타항공",
         "MM": "피치항공",
     }
+
+
+def test_every_carrier_has_an_icon():
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    assert [c for c in CARRIER_NAMES if f'<symbol id="al-{c}"' not in html] == []
 
 
 def test_airport_display_fallback_fills_missing_name():
