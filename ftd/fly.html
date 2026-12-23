@@ -10,14 +10,14 @@
     --bg: #fff; --fg: #000; --mute: #777; --line: rgba(0,0,0,.16);
     --panel: rgba(255,255,255,.62);
     --sea: #f6f6f6; --grat: #ececec; --land: #e3e3e3; --hi: #c4c4c4; --limb: #e6e6e6;
-    --cold: #1769e0; --mid: #ececec; --hot: #d8342c;
+    --cheap: #1257c4; --band: #e9e9e9;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #000; --fg: #fff; --mute: #888; --line: rgba(255,255,255,.2);
       --panel: rgba(0,0,0,.55);
       --sea: #0a0a0a; --grat: #141414; --land: #1b1b1b; --hi: #3b3b3b; --limb: #1a1a1a;
-      --cold: #1f78ff; --mid: #262626; --hot: #e5352b;
+      --cheap: #7db0ff; --band: #2b2b2b;
     }
   }
   * { box-sizing: border-box; border-radius: 0 !important; }
@@ -71,7 +71,7 @@
     transform: rotate(45deg); transition: transform .15s; }
   .fold[aria-expanded="true"] i { transform: translateY(4px) rotate(225deg); }
 
-  /* 달력 히트맵 */
+  /* 달력: 싼 날은 글자색만 바꾼다. 배경 띠는 기간을 고르거나 가리킬 때만 나온다. */
   .cal-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px;
     padding: 0 4px 0 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
   .cal-bar button { padding: 10px 14px; cursor: pointer; }
@@ -83,35 +83,30 @@
   .cal.drag { scroll-snap-type: none; cursor: grabbing; user-select: none; }
   .mon { flex: 0 0 50%; scroll-snap-align: start; padding: 12px 10px; }
   .mon h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; text-align: center; }
-  .days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; text-align: center; }
+  .days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px 0; text-align: center; }
   .days > span { color: var(--mute); font-size: 11px; padding-bottom: 2px; }
-  .day { position: relative; padding: 0; aspect-ratio: 1; display: flex; flex-direction: column;
-    align-items: center; justify-content: center; font-size: 12px; line-height: 1.15;
-    font-variant-numeric: tabular-nums; cursor: pointer;
-    background: color-mix(in oklab, var(--hue, var(--mid)) var(--k, 0%), var(--mid)); }
-  .day.cold { --hue: var(--cold); } .day.hot { --hue: var(--hot); }
-  .day.deep { color: #fff; }
-  .day small { font-size: 9px; }
-  .day.off { background: transparent; color: var(--mute); }
-  .day:disabled { background: transparent; color: var(--mute); opacity: .4; cursor: inherit; }
-  /* 여정 테두리: 출발 칸에서 열리고 복귀 칸에서 닫힌다. 칸 사이 틈까지 이어 그린다. */
-  .day.in::after { content: ""; position: absolute; inset: -2px; pointer-events: none; z-index: 1;
-    border: solid var(--fg); border-width: 2px 0; }
-  .day.in.from::after { border-left-width: 2px; } .day.in.to::after { border-right-width: 2px; }
-  .day.anchor { background: var(--fg); color: var(--bg); }
+  .day { padding: 0; aspect-ratio: 1; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; font-size: 13px; line-height: 1.2;
+    font-variant-numeric: tabular-nums; cursor: pointer; }
+  .day small { font-size: 10px; color: var(--mute); }
+  .day small:empty { display: none; }
+  .day.cheap { color: var(--cheap); font-weight: 700; }
+  .day.cheap small { color: inherit; }
+  .day.off, .day:disabled { color: var(--mute); }
+  .day:disabled { opacity: .4; cursor: inherit; }
+  .day.in { background: var(--band); }
+  .day.end { background: var(--fg); color: var(--bg); }
+  .day.end small { color: inherit; }
   .day:focus-visible { outline: 2px solid var(--fg); outline-offset: 1px; z-index: 2; }
-  .legend { display: flex; align-items: center; gap: 8px; padding: 0 12px 12px; color: var(--mute); font-size: 12px;
-    font-variant-numeric: tabular-nums; }
-  .legend i { flex: 1; height: 6px; background: linear-gradient(90deg in oklab, var(--cold), var(--mid), var(--hot)); }
   .s { color: var(--mute); font-size: 13px; }
   .foot { padding: 10px 12px; color: var(--mute); font-size: 12px; border-top: 1px solid var(--line); }
   .recs { border-top: 1px solid var(--line); }
   .recs .row button { padding: 10px 6px; font-size: 13px; line-height: 1.5; font-variant-numeric: tabular-nums; }
   .recs .row button[aria-pressed="true"] .s { color: inherit; }
   @media (max-width: 480px) {
-    .mon { padding: 10px 6px; } .days { gap: 2px 1px; } .day { font-size: 11px; }
+    .mon { padding: 10px 6px; } .day { font-size: 12px; }
+    .day small { font-size: 9px; letter-spacing: -.03em; } .cal-bar button { padding: 10px; }
     .day small { font-size: 8px; letter-spacing: -.04em; }
-    .day.in::after { inset: -2px -1px; }
     .recs .row button { font-size: 12px; padding: 9px 2px; } .recs .s { font-size: 12px; }
   }
 </style>
@@ -323,7 +318,7 @@ function renderCities() {
   box.insertAdjacentHTML("beforeend", `<div class="foot" style="border:0">${result.rows === result.all ? "출발일마다 가장 싼 일정 1건. " : ""}왕복 달력 가격의 합(추정). 최근 수집 ${at}</div>`);
 }
 
-// ── 달력: 여정 전체(왕복 총액) 히트맵 ──
+// ── 달력: 왕복 총액이 싼 날 ──
 // 처음엔 칸 = 그날 떠나거나 돌아오는 여정의 최저 총액. 한 날을 고르면 칸 = 그날과 짝지은 왕복 총액
 // (앞쪽은 출발일, 뒤쪽은 복귀일)이 된다. 두 번째 날을 고르면 그 여정만 목록에 남는다.
 function renderCalendar() {
@@ -364,7 +359,6 @@ function renderCalendar() {
   $("#cal").innerHTML = `<div class="cal-bar"><span id="cal-t"></span><span style="white-space:nowrap">
       <button id="cal-x" hidden>해제</button><button id="cal-p" aria-label="이전 달">←</button><button id="cal-n" aria-label="다음 달">→</button></span></div>
     <div class="cal">${html}</div>
-    <div class="legend"><span id="lo"></span><i></i><span id="hi"></span></div>
     <div class="recs" aria-label="추천 여정"><div class="row">${chips.map((t) =>
       `<button aria-pressed="false">${fmt(t.from)} – ${fmt(t.to)}<br><span class="s">${NAMES[t.visit] || t.visit}</span> <b>${won(t.total)}</b></button>`).join("")}</div></div>`;
 
@@ -374,7 +368,7 @@ function renderCalendar() {
   const say = (t) => `${fmt(t.from)} – ${fmt(t.to)} · ${NAMES[t.visit] || t.visit} ${won(t.total)}`;
   let anchor = null, trip = null, shown = best, request = 0;
 
-  // 색은 금액 순위로 정한다. 비싼 며칠이 색을 다 차지하지 않는다. 가운데 값은 배경에 묻힌다.
+  // 싼 쪽 5분의 1만 파랗게 쓴다. 금액은 짝을 고르는 동안에만 적고, 기간이 정해지면 색도 금액도 치운다.
   function paint() {
     shown = best;
     if (anchor) {
@@ -382,39 +376,31 @@ function renderCalendar() {
       for (const t of touching.get(anchor)) if (t.from !== t.to) shown.set(t.from === anchor ? t.to : t.from, t);
     }
     const sorted = [...shown.values()].map((t) => t.total).sort((a, b) => a - b);
-    const rank = new Map(); sorted.forEach((v, i) => rank.has(v) || rank.set(v, i / Math.max(1, sorted.length - 1)));
+    // 값이 모두 같으면 싼 날이라고 할 것이 없다.
+    const cut = sorted[0] < sorted.at(-1) ? sorted[Math.floor((sorted.length - 1) / 5)] : 0;
     for (const c of cells) {
-      const d = c.dataset.d, t = shown.get(d);
-      c.classList.remove("cold", "hot", "deep", "off", "anchor");
       if (c.disabled) continue;
-      c.lastChild.textContent = anchor && t ? man(t.total) : "";
-      c.classList.toggle("anchor", d === anchor);
-      if (!t) { c.classList.toggle("off", d !== anchor); c.setAttribute("aria-label", fmt(d)); continue; }
-      const r = rank.get(t.total), k = Math.abs(r * 2 - 1);
-      c.classList.add(r < .5 ? "cold" : "hot");
-      c.classList.toggle("deep", k > .75);
-      c.style.setProperty("--k", `${Math.round(k * 100)}%`);
-      c.setAttribute("aria-label", say(t));
+      const d = c.dataset.d, t = shown.get(d);
+      c.lastChild.textContent = anchor && !trip && t ? man(t.total) : "";
+      c.classList.toggle("cheap", !trip && !!t && t.total <= cut);
+      c.classList.toggle("off", !trip && !t && d !== anchor);
+      c.setAttribute("aria-label", t ? say(t) : fmt(d));
     }
-    $("#lo").textContent = sorted.length ? won(sorted[0]) : "";
-    $("#hi").textContent = sorted.length ? won(sorted.at(-1)) : "";
     $("#cal-x").hidden = !anchor;
     $("#cal").querySelectorAll(".recs button").forEach((b, i) =>
       b.setAttribute("aria-pressed", !!trip && chips[i].from === trip.from && chips[i].to === trip.to));
-    outline();
+    band();
   }
-  // 테두리: 가리키는 여정 > 고른 여정 > 고른 날의 최저 여정 > 추천 여정들
-  function outline(hover) {
-    const list = hover ? [hover] : trip ? [trip] : anchor ? [best.get(anchor)] : recs;
+  // 기간 띠: 가리키는 여정 > 고른 여정. 날만 골랐으면 그날 하나만.
+  function band(hover) {
+    const t = hover || trip;
     for (const c of cells) {
-      const d = c.dataset.d, t = list.find((t) => t.from <= d && d <= t.to);
-      c.classList.toggle("in", !!t);
-      c.classList.toggle("from", !!t && t.from === d);
-      c.classList.toggle("to", !!t && t.to === d);
-      if (!anchor && !c.disabled) c.lastChild.textContent = t && t.from === d ? man(t.total) : "";
+      const d = c.dataset.d;
+      c.classList.toggle("in", !!t && t.from < d && d < t.to);
+      c.classList.toggle("end", d === anchor || (!!t && (d === t.from || d === t.to)));
     }
-    $("#cal-t").textContent = hover ? say(hover) : trip ? say(trip)
-      : anchor ? `${fmt(anchor)}에 떠나거나 돌아올 때` : "떠나거나 돌아올 날을 고르세요";
+    $("#cal-t").textContent = t ? `${fmt(t.from)} – ${fmt(t.to)} · ${won(t.total)}`
+      : anchor ? `${fmt(anchor)} 왕복 총액 (만원)` : "파란 날이 싼 날";
   }
 
   async function select(a, t) {
@@ -482,9 +468,9 @@ function renderCalendar() {
   cal.onpointerover = (e) => {
     if (e.pointerType !== "mouse" || from) return;
     const b = e.target.closest(".day");
-    outline(b && shown.get(b.dataset.d));
+    band(b && shown.get(b.dataset.d));
   };
-  cal.onpointerleave = () => outline();
+  cal.onpointerleave = () => band();
   cal.onclick = (e) => {
     const b = e.target.closest(".day");
     if (dragged || !b || b.disabled) return;
