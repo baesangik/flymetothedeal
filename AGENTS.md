@@ -27,7 +27,7 @@
 한일 항공권 편도 가격을 매일 수집해서, 이후 다구간 최저가 동선을 만들기
 위한 데이터를 쌓는다.
 
-수집은 항공사 사이트에서 직접 한다(현재 진에어/제주항공/트리니티항공/이스타항공).
+수집은 항공사 사이트에서 직접 한다(현재 진에어/제주항공/트리니티항공/이스타항공/피치항공).
 여기에 쌓인 관측을 읽어 다구간 여정을 조합하는 기능(`ftd/itinerary.py`)이 조회
 쪽에 추가됐다. 조합은 수집 결과를 읽기만 하며 수집 규칙을 건드리지 않는다.
 
@@ -48,6 +48,7 @@
 | `ftd/adapter.py` | 항공사 어댑터 경계. 제외 정책 로딩, `Route` / `RawCapture` / `PriceObs` / `CarrierAdapter`, 공용 경계 검사 |
 | `ftd/browser.py` | 어댑터 공용 실제(창을 가진) Chrome 세션과 공통 부분(`ChromeAdapter`), 오버레이 닫기. headless 없음, 요청은 페이지 안에서. `bin/collect-all`은 이 Chrome을 가상 화면(kwin `--virtual`)에 띄운다 |
 | `ftd/jinair_adapter.py` | 진에어 한국발 일본 왕복 달력 |
+| `ftd/peach_adapter.py` | 피치항공 한국발 일본 왕복 달력. 노선마다 표본 검색으로 통화·세금·발권 수수료를 재고 고정표와 다르면 중단 |
 | `ftd/runner.py` | 수집 러너. 노선 조사(`route_offer` 기록·변화 비교·카나리아)와 순회, fetch → raw 커밋 → parse → rows 커밋, 재파싱, 카나리아 |
 | `ftd/itinerary.py` | 다구간 여정 조합. 순수함수 `search`(날짜 순서·같은 항공사 제약, 총액 오름차순)와 DB 로더 `load_fares` |
 | `ftd/web.py` / `ftd/fly.html` / `ftd/web.html` | 저장된 가격과 여정 조합을 읽기 전용으로 조회하는 FastAPI. `/`는 단순 최저가탐색 화면(`fly.html`, fly.kyabe.me), `/classic`은 상세 조회 화면(`web.html`) |

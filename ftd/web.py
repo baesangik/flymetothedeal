@@ -27,6 +27,7 @@ CARRIER_NAMES = {
     "7C": "제주항공",
     "TW": "트리니티항공",
     "ZE": "이스타항공",
+    "MM": "피치항공",
 }
 
 # `airport` 테이블은 항공사 응답으로만 채운다(db.upsert_airports). 이스타항공의

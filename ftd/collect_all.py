@@ -15,6 +15,7 @@ from ftd.adapter import CarrierAdapter
 from ftd.eastarjet_adapter import EastarJetAdapter
 from ftd.jejuair_adapter import JejuAirAdapter
 from ftd.jinair_adapter import JinAirAdapter
+from ftd.peach_adapter import PeachAdapter
 from ftd.trinity_adapter import TrinityAirwaysAdapter
 
 log = logging.getLogger("ftd.collect_all")
@@ -36,6 +37,7 @@ ADAPTERS = (
     AdapterSpec("제주항공", JejuAirAdapter, "RT", "KOR"),
     AdapterSpec("트리니티항공", TrinityAirwaysAdapter, "RT", "KOR"),
     AdapterSpec("이스타항공", EastarJetAdapter, "RT", "KOR"),
+    AdapterSpec("피치항공", PeachAdapter, "RT", "KOR"),
 )
 
 

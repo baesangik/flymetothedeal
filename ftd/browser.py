@@ -278,13 +278,26 @@ class ChromeSession:
     # 봇 차단
     # ------------------------------------------------------------------
 
-    def assert_no_challenge(self, carrier_label: str) -> None:
+    def assert_no_challenge(self, carrier_label: str, *,
+                            passive_recaptcha: bool = False) -> None:
+        """확인 화면이면 중단한다.
+
+        ``passive_recaptcha``는 정상 화면에도 reCAPTCHA v3 배지를 늘 붙여 두는
+        사이트용이다. 배지는 넘기고, 사람에게 문제를 내는 창(``bframe``)이 보일
+        때만 확인 화면으로 본다.
+        """
         page = self._page
         if page is None:
             return
-        marker_count = page.locator(
-            "iframe[src*='captcha' i], [id*='captcha' i], [class*='captcha' i]"
-        ).count()
+        if passive_recaptcha:
+            markers = page.locator("iframe[src*='/bframe' i]")
+            marker_count = sum(
+                markers.nth(i).is_visible() for i in range(markers.count())
+            )
+        else:
+            marker_count = page.locator(
+                "iframe[src*='captcha' i], [id*='captcha' i], [class*='captcha' i]"
+            ).count()
         if marker_count or looks_like_challenge(page.title()):
             raise BotChallengeError(
                 f"{carrier_label} CAPTCHA/확인 화면 감지; 재시도하지 않고 중단"
@@ -434,6 +447,8 @@ class ChromeAdapter:
     booking_url: str = ""
     default_profile: Path | None = None
     overlays: tuple = ()
+    #: 정상 화면에도 reCAPTCHA v3 배지가 늘 있는 사이트면 True
+    passive_recaptcha: bool = False
 
     def __init__(self, *, profile_dir: Path | str | None, channel: str = "chrome",
                  timeout_ms: int = 30_000):
@@ -491,7 +506,9 @@ class ChromeAdapter:
             self._ready_locator(page).wait_for(state="visible", timeout=self.timeout_ms)
         except (PlaywrightError, PlaywrightTimeoutError) as exc:
             self._session.raise_page_failure(self.label, exc)
-        self._session.assert_no_challenge(self.label)
+        self._session.assert_no_challenge(
+            self.label, passive_recaptcha=self.passive_recaptcha
+        )
         self._dismiss_overlays(page)
         return page
 
