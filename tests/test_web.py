@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+from datetime import date
 from pathlib import Path
 
 import httpx
@@ -128,7 +129,51 @@ def test_index_is_simple_lowest_fare_search(web_client):
     assert "최저가탐색" in text
     for label in ("알빠노", "n박 n일", "당일치기", "주말", "구간선택", "빨리", "어디든지", "검색"):
         assert label in text
-    assert "/api/legend-itinerary" in text
+    assert "/api/lowest" in text
+    for part in ("다음 최저가", "출발일별 최저가"):
+        assert part in text
+
+
+def test_lowest_gives_the_cheapest_round_trip_per_departure(web_client):
+    """출발일별 최저 1건이 기존 조합 검색의 날짜별 최저와 같아야 한다."""
+    common = {
+        "origins": "ICN", "candidates": "KIX", "date_from": "2026-10-01",
+        "date_to": "2026-11-30", "min_nights": 2, "max_nights": 7,
+    }
+    response = web_client.get("/api/lowest", params=common)
+    assert response.status_code == 200
+    [city] = response.json()["destinations"]
+    assert city["airport"]["iata"] == "KIX"
+    reference = web_client.get(
+        "/api/legend-itinerary", params={**common, "destinations": "ICN", "max_visits": 1}
+    ).json()
+    assert city["journeys"]
+    assert [(j["depart_date"], j["total_amount"]) for j in city["journeys"]] == [
+        (d["depart_date"], d["total_amount"]) for d in reference["price_calendar"]
+    ]
+    for journey in city["journeys"]:
+        assert 2 <= journey["nights"] <= 7
+        assert journey["route"] == ["ICN", "KIX", "ICN"]
+        assert len(journey["obs_ids"]) == 2 and all(journey["obs_ids"])
+        assert all(day > journey["last_date"] for day in journey["same_price_returns"])
+
+
+def test_lowest_weekend_stays_within_friday_to_sunday(web_client):
+    response = web_client.get("/api/lowest", params={
+        "origins": "ICN", "candidates": "KIX", "max_nights": 2, "weekend": "true",
+    })
+    assert response.status_code == 200
+    [city] = response.json()["destinations"]
+    assert city["journeys"]
+    for journey in city["journeys"]:
+        days = [journey["depart_date"], journey["last_date"], *journey["same_price_returns"]]
+        assert all(date.fromisoformat(day).weekday() >= 4 for day in days)
+        assert journey["nights"] <= 2
+
+
+def test_lowest_rejects_unknown_airport(web_client):
+    response = web_client.get("/api/lowest", params={"origins": "ICN", "candidates": "ZZZ"})
+    assert response.status_code == 422
 
 
 def test_classic_has_search_interface(web_client):

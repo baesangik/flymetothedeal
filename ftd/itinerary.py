@@ -963,6 +963,72 @@ def search_legend(
     )
 
 
+@dataclass(frozen=True)
+class DepartureLow:
+    """한 방문지로 한 날짜에 떠나는 왕복 중 최저 총액 1개."""
+
+    path: LegendPath
+    air_journey: Journey
+    # 같은 항공사·동선에서 총액이 똑같은 다른 복귀일(고른 것보다 늦은 날짜).
+    same_price_returns: tuple[date, ...] = ()
+
+
+def is_weekend_trip(depart: date, back: date) -> bool:
+    """금·토·일 안에서 떠나고 돌아오는 2박 이하 일정인가."""
+    return depart.weekday() >= 4 and back.weekday() >= 4 and (back - depart).days <= 2
+
+
+def lowest_by_departure(
+    fares, path_queries, *, weekend_only: bool = False
+) -> dict[str, list[DepartureLow]]:
+    """방문지 1곳 왕복을 방문지·출발일마다 최저 1건으로 줄인다. 순수함수다.
+
+    :func:`search_legend`는 전체 상위 ``limit``개만 주므로 싼 도시 몇 곳이 결과를
+    다 채운다. 모든 도시와 날짜를 한눈에 보려면 이쪽을 쓴다. 후보 선택과 같은
+    항공사 제약은 :func:`search`와 같다.
+    """
+    by_od: dict[tuple[str, str], list[Fare]] = {}
+    for fare in fares:
+        by_od.setdefault((fare.origin, fare.destination), []).append(fare)
+
+    best: dict[tuple[str, date], tuple[tuple, DepartureLow]] = {}
+    for path, query in path_queries:
+        if len(query.legs) != 2:
+            raise QueryError("lowest_by_departure: 방문지 1곳 왕복만 다룬다")
+        outbound, inbound = query.legs
+        visit = outbound.destination
+        subset = [
+            fare for leg in query.legs
+            for fare in by_od.get((leg.origin, leg.destination), ())
+        ]
+        for carrier, (outs, backs) in _candidates(subset, query).items():
+            back_days = sorted(backs)
+            for day, out in outs.items():
+                lo, hi = _window(back_days, day, inbound)
+                days = [
+                    d for d in back_days[lo:hi]
+                    if not weekend_only or is_weekend_trip(day, d)
+                ]
+                if not days:
+                    continue
+                amount = min(backs[d].amount for d in days)
+                total = out.amount + amount
+                if query.max_total is not None and total > query.max_total:
+                    continue
+                same = [d for d in days if backs[d].amount == amount]
+                rank = (total, same[0], carrier, path.points)
+                current = best.get((visit, day))
+                if current is None or rank < current[0]:
+                    best[(visit, day)] = (rank, DepartureLow(
+                        path, Journey(carrier, (out, backs[same[0]])), tuple(same[1:])
+                    ))
+
+    result: dict[str, list[DepartureLow]] = {}
+    for visit, day in sorted(best):
+        result.setdefault(visit, []).append(best[(visit, day)][1])
+    return result
+
+
 def merge_searches(results, *, sort: str, limit: int) -> JourneySearch:
     """:func:`expand_stops`가 만든 구체 경로별 결과를 하나로 합친다.
 

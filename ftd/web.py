@@ -865,6 +865,100 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
             },
         }
 
+    @app.get("/api/lowest")
+    async def lowest(
+        origins: Annotated[str, Query(description="쉼표로 구분한 출발·복귀 공항")],
+        candidates: Annotated[str, Query(description="쉼표로 구분한 목적지 공항")],
+        date_from: Annotated[date | None, Query(description="항공편 출발일 시작")] = None,
+        date_to: Annotated[date | None, Query(description="항공편 출발일 끝")] = None,
+        min_nights: Annotated[int, Query(ge=0, le=365)] = 0,
+        max_nights: Annotated[int, Query(ge=0, le=365)] = 14,
+        weekend: Annotated[bool, Query(description="금·토·일 안의 일정만")] = False,
+    ) -> dict[str, Any]:
+        """목적지 1곳 왕복을 목적지·출발일마다 최저 1건씩 돌려준다."""
+        origin_codes = _normalize_iata_list(origins, "origins")
+        candidate_codes = _normalize_iata_list(candidates, "candidates")
+        all_codes = tuple(dict.fromkeys(origin_codes + candidate_codes))
+        try:
+            with closing(_readonly_connection(app.state.db_path)) as conn:
+                airport_rows = {
+                    row["iata"]: row
+                    for row in conn.execute(
+                        "SELECT * FROM airport WHERE iata IN "
+                        f"({', '.join('?' for _ in all_codes)})",
+                        all_codes,
+                    )
+                }
+                unknown = [code for code in all_codes if code not in airport_rows]
+                if unknown:
+                    raise itinerary.QueryError(
+                        "공항 마스터에 없는 공항: " + ", ".join(unknown)
+                    )
+                paths = itinerary.expand_legend_paths(
+                    origin_codes,
+                    (),
+                    candidate_codes,
+                    origin_codes,
+                    {code: airport_rows[code]["country"] for code in all_codes},
+                    max_visits=1,
+                )
+                path_queries = [
+                    (path, itinerary.legend_flight_query(
+                        path,
+                        date_from=date_from,
+                        date_to=date_to,
+                        min_nights=min_nights,
+                        max_nights=max_nights,
+                    ))
+                    for path in paths
+                ]
+                legs = {
+                    (leg.origin, leg.destination): leg
+                    for _, query in path_queries
+                    for leg in query.legs
+                }
+                fares = itinerary.load_fares(conn, itinerary.JourneyQuery(
+                    legs=tuple(legs.values()), _allow_ground_gaps=True
+                ))
+            found = itinerary.lowest_by_departure(
+                fares, path_queries, weekend_only=weekend
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=503, detail="가격 DB가 아직 없습니다.") from exc
+        except itinerary.QueryError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except sqlite3.Error as exc:
+            raise HTTPException(
+                status_code=503, detail=f"가격 DB를 읽을 수 없습니다: {exc}"
+            ) from exc
+
+        observed = [fare.observed_at for fare in fares if fare.observed_at]
+        return {
+            "destinations": [
+                {
+                    "airport": _airport(airport_rows[visit], visit),
+                    "journeys": [
+                        {
+                            "depart_date": low.air_journey.depart_date.isoformat(),
+                            "last_date": low.air_journey.last_date.isoformat(),
+                            "same_price_returns": [
+                                day.isoformat() for day in low.same_price_returns
+                            ],
+                            "nights": low.air_journey.duration_days,
+                            "total_amount": low.air_journey.total_amount,
+                            "carrier": low.air_journey.carrier,
+                            "route": list(low.path.points),
+                            "obs_ids": [fare.obs_id for fare in low.air_journey.fares],
+                        }
+                        for low in lows
+                    ],
+                }
+                for visit, lows in found.items()
+            ],
+            "carrier_names": CARRIER_NAMES,
+            "latest_observed_at": max(observed) if observed else None,
+        }
+
     return app
 
 
