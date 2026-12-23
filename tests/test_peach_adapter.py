@@ -240,3 +240,42 @@ def test_fetch_requests_sample_month_first_and_stops_on_broken_session(monkeypat
         adapter, "_request_capture", lambda *a: respond(*a, content_type="text/html")
     )
     assert len(adapter.fetch("ICN", "KIX", "RT", "KOR")) == 1
+
+
+class _Page:
+    """검색 화면 데이터가 늦게 실리거나 끝내 없는 페이지."""
+
+    def __init__(self, session):
+        self.session = session
+        self.gotos = 0
+
+    def goto(self, url, **kwargs):
+        self.gotos += 1
+        return type("Response", (), {"status": 200})()
+
+    def wait_for_function(self, script, timeout):
+        self.waited = True
+        if self.session is None:
+            raise peach_adapter.PlaywrightTimeoutError("timeout")
+
+    def evaluate(self, script):
+        return self.session if getattr(self, "waited", False) else None
+
+    def title(self):
+        return ""
+
+    def content(self):
+        return "<html><body>빈 화면</body></html>"
+
+
+def test_search_waits_for_late_data_without_asking_again(adapter):
+    page = _Page(SEARCH)
+    assert adapter._search(page, "ICN", "KIX", OUT_DAY, IN_DAY) is SEARCH
+    assert page.gotos == 1
+
+
+def test_search_without_data_stops_and_reports_the_page(adapter):
+    page = _Page(None)
+    with pytest.raises(peach_adapter.AdapterError, match="빈 화면"):
+        adapter._search(page, "ICN", "KIX", OUT_DAY, IN_DAY)
+    assert page.gotos == 1

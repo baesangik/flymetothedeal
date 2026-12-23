@@ -38,7 +38,11 @@ from pathlib import Path
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
-from playwright.sync_api import Error as PlaywrightError, Page
+from playwright.sync_api import (
+    Error as PlaywrightError,
+    Page,
+    TimeoutError as PlaywrightTimeoutError,
+)
 
 from ftd.adapter import (
     AdapterError,
@@ -64,6 +68,8 @@ DEFAULT_PROFILE = Path(__file__).resolve().parent.parent / "data" / "peach-brows
 CALENDAR_DAYS = 180
 #: 한 노선 안에서 요청 사이에 쉬는 시간(초).
 REQUEST_PAUSE_S = 3.0
+#: 검색 화면에 데이터가 실리기를 기다리는 최대 시간.
+SEARCH_DATA_TIMEOUT_MS = 10_000
 #: 표본 왕복의 (가는 날, 오는 날)을 오늘부터 센 날수. 앞이 비면 다음을 본다.
 SAMPLE_OFFSETS = ((45, 48), (24, 27), (66, 69))
 
@@ -318,10 +324,20 @@ class PeachAdapter(ChromeAdapter):
         url = f"{SEARCH_URL}?s={quote(json.dumps(query, separators=(',', ':')), safe='')}"
         try:
             response = page.goto(url, wait_until="domcontentloaded", timeout=self.timeout_ms)
+            # 2026-12-24 첫 정식 수집에서 HTTP 200인데 제목과 데이터가 빈 화면을 한
+            # 번 받았다(재현 안 됨). 다시 요청하지 않고 잠시 기다려만 본다.
+            try:
+                page.wait_for_function(
+                    "() => window.__PEACH_DATA__ && window.__PEACH_DATA__.session",
+                    timeout=SEARCH_DATA_TIMEOUT_MS,
+                )
+            except PlaywrightTimeoutError:
+                pass
             session = page.evaluate(
                 "() => window.__PEACH_DATA__ && window.__PEACH_DATA__.session"
             )
             title = page.title()
+            html = "" if isinstance(session, dict) else page.content()
         except PlaywrightError as exc:
             raise AdapterError(f"피치항공 {o}->{d} 표본 검색 실패: {exc}") from exc
         status = response.status if response is not None else None
@@ -329,12 +345,14 @@ class PeachAdapter(ChromeAdapter):
             raise BotChallengeError(f"피치항공 검색: HTTP {status} 차단 화면; 중단")
         if status != 200 or not isinstance(session, dict):
             raise AdapterError(
-                f"피치항공 {o}->{d} 표본 검색 화면이 아니다: HTTP {status}, 제목={title!r}"
+                f"피치항공 {o}->{d} 표본 검색 화면이 아니다: HTTP {status}, "
+                f"제목={title!r}, 본문 {len(html)}자={html[:500]!r}"
             )
         return session
 
     def _measure(self, page: Page, o: str, d: str, today: date):
         for out_offset, in_offset in SAMPLE_OFFSETS:
+            time.sleep(self.request_pause_s)
             out_day = today + timedelta(days=out_offset)
             in_day = today + timedelta(days=in_offset)
             samples = read_samples(
@@ -343,7 +361,6 @@ class PeachAdapter(ChromeAdapter):
             if samples is not None:
                 log.info("피치항공 %s->%s 표본: %s", o, d, samples)
                 return samples
-            time.sleep(self.request_pause_s)
         raise AdapterError(
             f"피치항공 {o}->{d} 표본 날짜에 파는 편이 없어 통화와 세금을 잴 수 없다"
         )
