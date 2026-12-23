@@ -9,11 +9,22 @@ log_file="data/logs/collect_$(date -u +%Y%m).log"
 
 run_out=$(mktemp)
 kwin_pid=
+awake_pid=
 cleanup() {
     rm -f "$run_out"
     [[ -n "$kwin_pid" ]] && kill "$kwin_pid" 2>/dev/null
+    [[ -n "$awake_pid" ]] && kill "$awake_pid" 2>/dev/null
 }
 trap cleanup EXIT
+
+# 수집하는 동안 자동 절전을 미룬다. 수집을 keepawake로 감싸지 않고 옆에 띄운다:
+# keepawake는 PowerDevil이 없으면 명령을 실행하지 않고 127로 끝나서, 데스크톱
+# 세션을 내려 둔 2026-12-23에 정기·보강 수집이 모두 시작도 못 했다.
+# PowerDevil이 없으면 미룰 자동 절전도 없으므로 실패해도 수집은 계속한다.
+if command -v keepawake >/dev/null; then
+    keepawake tail --pid=$$ -f /dev/null &
+    awake_pid=$!
+fi
 
 # 수집용 Chrome은 기본으로 전용 가상 화면(kwin_wayland --virtual)에 띄운다.
 # headless가 아니라 창을 가진 일반 Chrome이고, 모니터에만 안 보인다.

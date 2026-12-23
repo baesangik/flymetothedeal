@@ -11,7 +11,7 @@ After=flymetothedeal-collect.service
 Type=oneshot
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 WorkingDirectory=%h/Desktop/flymetothedeal
-ExecStart=%h/.local/bin/keepawake %h/Desktop/flymetothedeal/bin/collect-all --catch-up
+ExecStart=%h/Desktop/flymetothedeal/bin/collect-all --catch-up
 ExecStopPost=/bin/sh -c '[ "$SERVICE_RESULT" = success ] || notify-send --urgency=critical "Fly Me to the Deal" "보강 수집이 실패했거나 일부 노선이 실패했습니다. journalctl --user -u flymetothedeal-catchup"'
 Nice=10
 TimeoutStartSec=2h

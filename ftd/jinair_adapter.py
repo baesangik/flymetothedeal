@@ -87,6 +87,11 @@ CALENDAR_DAYS = 180
 #: 통째로 잘려 오는 것(구조 변화/부분 응답)은 이 여유를 넘어간다.
 CALENDAR_EDGE_SLACK_DAYS = 7
 
+#: 요청 창 시작보다 앞선 날짜를 며칠까지 "지난 날이 남은 것"으로 볼지.
+#: 2026-12-24 실측: PUS->FUK 정적 JSON이 04:15 KST에 새로 만들어진 뒤에도 전날
+#: (12-23) 항목을 갖고 있었다. 이보다 오래된 날짜가 오면 멈춘 파일로 보고 중단한다.
+CALENDAR_PAST_DAYS = 1
+
 _DATE_KEY = re.compile(r"\d{8}\Z")
 
 log = logging.getLogger("ftd.jinair")
@@ -141,7 +146,7 @@ class JinAirAdapter(ChromeAdapter):
     """
 
     carrier = "LJ"
-    parser_version = "jinair-calendar-2"
+    parser_version = "jinair-calendar-3"
 
     label = "진에어"
     booking_url = BOOKING_URL
@@ -369,14 +374,17 @@ class JinAirAdapter(ChromeAdapter):
                 raise ParseError(f"진에어 달력 item[{index}] 잘못된 날짜={raw_date!r}") from exc
             if travel_date.isoformat() in priced:
                 raise ParseError(f"진에어 달력 중복 날짜={travel_date.isoformat()}")
-            if travel_date < window_from:
-                # 지난 날짜는 온 적이 없다. 오면 창 계산이나 응답이 틀린 것이다.
+            if travel_date < window_from - timedelta(days=CALENDAR_PAST_DAYS):
                 raise ParseError(
                     f"진에어 달력 item[{index}] 날짜 {travel_date.isoformat()}가 "
                     f"요청 창 시작 {window_from.isoformat()}보다 앞이다"
                 )
             priced[travel_date.isoformat()] = amount
 
+        # 이미 지난 출발일은 관측으로 남기지 않는다(원본에는 그대로 있다).
+        priced = {d: a for d, a in priced.items() if d >= window_from.isoformat()}
+        if not priced:
+            raise ParseError("진에어 달력에 요청 창 안의 날짜가 하나도 없다")
         self._assert_covers_window(cap, priced, window_from, window_to)
 
         # 귀국 달력은 출국 달력보다 하루 더 오기도 한다(실측 2026-09-10 KIX->ICN:

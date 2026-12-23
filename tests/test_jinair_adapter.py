@@ -140,6 +140,37 @@ def test_real_calendar_ending_before_window_end_keeps_tail_absent():
                for r in tail)
 
 
+#: 2026-12-24 04:06 KST 실제 PUS->FUK 출국 달력. 전날(12-23) 항목이 남아 있다.
+PAST_DAY = RAW / "jinair_pusfuk_rt_20261224_pastday.json"
+
+
+def _past_day_capture(date_from: str) -> RawCapture:
+    return replace(
+        _capture(PAST_DAY),
+        captured_at="2026-12-23T19:06:25Z",
+        request_url="https://fare.jinair.com/PUSFUK/RT/KOR/KRW/totalamounts.json",
+        req_origin="PUS",
+        req_destination="FUK",
+        req_date_from=date_from,
+        req_date_to="2027-06-21",
+    )
+
+
+def test_real_calendar_with_leftover_yesterday_drops_only_that_day():
+    rows = JinAirAdapter(profile_dir=None).parse(_past_day_capture("2026-12-24"))
+    by_date = {row.travel_date: row.amount for row in rows}
+
+    assert min(by_date) == "2026-12-24"
+    assert len(rows) == 180
+    assert by_date["2026-12-24"] == 114_600
+    assert sum(1 for amount in by_date.values() if amount is not None) == 175
+
+
+def test_calendar_older_than_yesterday_fails_closed():
+    with pytest.raises(ParseError, match="보다 앞이다"):
+        JinAirAdapter(profile_dir=None).parse(_past_day_capture("2026-12-25"))
+
+
 def test_non_integer_in_mutated_real_response_fails_closed():
     payload = json.loads(OUT.read_bytes())
     first_date = next(iter(payload[0]))
