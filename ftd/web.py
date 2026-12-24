@@ -8,6 +8,8 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
+import urllib.request
 from contextlib import closing
 from datetime import date, timedelta
 from pathlib import Path
@@ -41,6 +43,44 @@ OPEN_JAW_PER_ROUTE = 20
 AIRPORT_NAME_FALLBACK = {
     "TKS": "도쿠시마",
 }
+
+
+# 구글 공개 캘린더의 공휴일 판(기념일 제외). 대체·임시공휴일까지 들어 있고 키가 필요 없다.
+HOLIDAY_ICS = {
+    "KR": "https://calendar.google.com/calendar/ical/ko.south_korea.official%23holiday%40group.v.calendar.google.com/public/basic.ics",
+    "JP": "https://calendar.google.com/calendar/ical/ko.japanese.official%23holiday%40group.v.calendar.google.com/public/basic.ics",
+}
+HOLIDAY_TTL_S = 86400
+HOLIDAY_RETRY_S = 600
+# 일본 캘린더는 한국어판도 이름이 영어로 온다. 모르는 이름은 온 그대로 보여 준다.
+JP_HOLIDAY_NAMES = {
+    "New Year's Day": "설날", "Coming of Age Day": "성인의 날", "National Foundation Day": "건국기념일",
+    "Emperor's Birthday": "일왕 생일", "Spring Equinox": "춘분", "Shōwa Day": "쇼와의 날",
+    "Constitution Memorial Day": "헌법기념일", "Greenery Day": "녹색의 날", "Children's Day": "어린이날",
+    "Sea Day": "바다의 날", "Mountain Day": "산의 날", "Respect for the Aged Day": "경로의 날",
+    "Autumn Equinox": "추분", "Sports Day": "스포츠의 날", "Culture Day": "문화의 날",
+    "Labor Thanksgiving Day": "근로감사의 날", "Bridge Public holiday": "국민의 휴일",
+}
+
+
+def parse_holidays(ics: str) -> dict[str, str]:
+    """공휴일 iCalendar를 {날짜: 이름}으로 바꾼다. 한 건도 없으면 응답이 바뀐 것으로 본다."""
+    found: dict[str, str] = {}
+    for event in ics.replace("\r\n", "\n").replace("\n ", "").split("BEGIN:VEVENT")[1:]:
+        fields = dict(line.split(":", 1) for line in event.splitlines() if ":" in line)
+        day = date.fromisoformat(fields["DTSTART;VALUE=DATE"]).isoformat()
+        name = fields["SUMMARY"].replace("\\,", ",")
+        base = name.removeprefix("쉬는 날 ").removeprefix("Day off for ").removesuffix(" observed")
+        name = JP_HOLIDAY_NAMES.get(base, base) + (" 대체휴일" if base != name else "")
+        found[day] = f"{found[day]}·{name}" if day in found else name
+    if not found:
+        raise ValueError("공휴일 캘린더에 일정이 없습니다.")
+    return dict(sorted(found.items()))
+
+
+def _fetch_text(url: str) -> str:
+    with urllib.request.urlopen(url, timeout=5) as response:
+        return response.read().decode("utf-8")
 
 
 def _readonly_connection(db_path: Path) -> sqlite3.Connection:
@@ -359,6 +399,7 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
         version="0.1.0",
     )
     app.state.db_path = Path(db_path)
+    app.state.holidays = {}  # 나라 → (다시 받을 시각, {날짜: 이름})
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     async def index() -> str:
@@ -382,6 +423,21 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
             "price_count": price_count,
             "airport_count": airport_count,
         }
+
+    @app.get("/api/holidays")
+    def holidays() -> dict[str, dict[str, str]]:
+        """한국·일본 공휴일. 하루 한 번 받고, 실패하면 가진 것을 그대로 쓴다(없으면 빈 값)."""
+        now, cache = time.monotonic(), app.state.holidays
+        for country, url in HOLIDAY_ICS.items():
+            due, days = cache.get(country, (now, {}))
+            if now < due:
+                continue
+            try:
+                cache[country] = (now + HOLIDAY_TTL_S, parse_holidays(_fetch_text(url)))
+            except (OSError, ValueError, KeyError) as exc:
+                print(f"공휴일({country})을 받지 못했습니다: {exc!r}", file=sys.stderr)
+                cache[country] = (now + HOLIDAY_RETRY_S, days)
+        return {country: cache[country][1] for country in HOLIDAY_ICS}
 
     @app.get("/api/airports")
     async def airports() -> dict[str, Any]:

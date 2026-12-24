@@ -85,11 +85,18 @@
   .mon h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; text-align: center; }
   .days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; text-align: center; }
   .days > span { color: var(--mute); font-size: 11px; padding-bottom: 2px; }
-  .day { padding: 0; aspect-ratio: 1; display: flex; flex-direction: column;
+  .day { position: relative; padding: 0; aspect-ratio: 1; display: flex; flex-direction: column;
     align-items: center; justify-content: center; font-size: 13px; line-height: 1.2;
     font-variant-numeric: tabular-nums; cursor: pointer; }
   .day small { font-size: 10px; }
   .day small:empty { display: none; }
+  /* 공휴일: 칸 모서리의 빨간 점. 한국은 채우고 일본은 속을 비운다. 이름은 달 아래에 적는다. */
+  .hol { display: inline-flex; gap: 2px; }
+  .hol b { width: 6px; height: 6px; border-radius: 50% !important; background: #e0332b; box-shadow: 0 0 0 1px var(--bg); }
+  .hol b.jp { background: var(--bg); border: 1.5px solid #e0332b; }
+  .day .hol { position: absolute; top: 3px; right: 3px; }
+  .hols { margin-top: 8px; color: var(--mute); font-size: 11px; line-height: 1.5; }
+  .hols .hol { margin-right: 5px; vertical-align: 1px; }
   .day:not([data-p]) { color: var(--mute); }
   .day:disabled { opacity: .4; cursor: inherit; }
   [data-p="0"] { background: var(--p0); color: var(--on0); }
@@ -106,6 +113,7 @@
   .scale span { padding: 4px 0; }
   @media (max-width: 480px) {
     .mon { padding: 10px 6px; } .day { font-size: 12px; }
+    .hol b { width: 5px; height: 5px; } .day .hol { top: 1px; right: 1px; gap: 1px; } .hols { font-size: 10px; }
     .day small { font-size: 9px; letter-spacing: -.03em; } .cal-bar button { padding: 10px; }
     .scale { font-size: 11px; }
   }
@@ -348,6 +356,37 @@ function renderCities(limit = 30) {
   box.insertAdjacentHTML("beforeend", `<div class="foot" style="border:0">${result.rows === result.all ? (result.multi ? `도시 조합마다 ${result.soon ? "빠른" : "싼"} 출발일 20개까지. 다른 날은 달력에서 고르세요. ` : "출발일마다 가장 싼 일정 1건. ") : ""}왕복 달력 가격의 합(추정).${result.multi ? " 도시 사이 이동비는 빠져 있고, 예매는 항공사 다구간 검색에서 확인하세요." : ""} 최근 수집 ${at}</div>`);
 }
 
+// ── 달력: 공휴일 ── 못 받으면 표시만 빠지고 나머지는 그대로 돈다.
+let HOL = { KR: {}, JP: {} };
+fetch("/api/holidays").then((r) => r.ok ? r.json() : HOL).then((j) => { HOL = j; markHolidays(); }).catch(() => {});
+const holName = (d) => [HOL.KR[d] && `한국 ${HOL.KR[d]}`, HOL.JP[d] && `일본 ${HOL.JP[d]}`].filter(Boolean).join(", ");
+
+function markHolidays() {
+  const dot = (c) => `<b class="${c.toLowerCase()}"></b>`;
+  document.querySelectorAll("#cal .mon").forEach((mon) => {
+    const list = { KR: [], JP: [] };
+    mon.querySelectorAll(".day").forEach((c) => {
+      const d = c.dataset.d, on = ["KR", "JP"].filter((k) => HOL[k][d]);
+      if (!on.length) return;
+      c.title = holName(d);
+      const label = c.getAttribute("aria-label"); // 휴일을 나중에 받았으면 paint가 아직 못 붙였다
+      if (!label.includes(c.title)) c.setAttribute("aria-label", `${label} ${c.title}`);
+      c.insertAdjacentHTML("afterbegin", `<span class="hol">${on.map(dot).join("")}</span>`);
+      for (const k of on) list[k].push([+d.slice(8), HOL[k][d]]);
+    });
+    const el = document.createElement("div");
+    el.className = "hols";
+    for (const k of ["KR", "JP"]) {
+      if (!list[k].length) continue;
+      const line = document.createElement("div");
+      line.innerHTML = `<span class="hol">${dot(k)}</span>`;
+      line.append(`${k === "KR" ? "한국" : "일본"} ` + list[k].map(([n, name]) => `${n}일 ${name}`).join(", "));
+      el.append(line);
+    }
+    mon.append(el);
+  });
+}
+
 // ── 달력: 가격대 ──
 // 1) 칸 = 그날 떠나는 왕복 최저 총액. 2) 가는 날을 고르면 칸 = 그날 떠나 이 날 돌아오는 총액.
 // 3) 오는 날을 고르면 목록에 그 일정만 남는다. 기간은 사용자가 두 날을 눌러서만 정해진다.
@@ -403,7 +442,7 @@ function renderCalendar() {
       c.classList.toggle("end", end);
       if (v === undefined || end) delete c.dataset.p; else c.dataset.p = tone(cuts.filter((x) => x <= v).length);
       c.lastChild.textContent = d === depart ? (back === depart ? "당일" : "출발") : d === back ? "복귀" : depart && v ? man(v) : "";
-      c.setAttribute("aria-label", fmt(d) + (v ? ` ${won(v)}` : "") + (d === depart ? " 가는 날" : d === back ? " 오는 날" : ""));
+      c.setAttribute("aria-label", fmt(d) + (v ? ` ${won(v)}` : "") + (d === depart ? " 가는 날" : d === back ? " 오는 날" : "") + (holName(d) && ` ${holName(d)}`));
     }
     const m = (i) => cuts[i] / 10000;
     $("#scale").innerHTML = n ? Array.from({ length: n + 1 }, (_, i) =>
@@ -436,6 +475,7 @@ function renderCalendar() {
     renderCities();
   }
   paint();
+  markHolidays();
 
   $("#cal-x").onclick = () => select(null, null);
   const move = (n) => cal.scrollTo({ left: (Math.round(cal.scrollLeft / step()) + n) * step(), behavior: "smooth" });

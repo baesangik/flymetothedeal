@@ -10,7 +10,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from ftd import db
+from ftd import db, web
 from ftd.adapter import RawCapture
 from ftd.jinair_adapter import JinAirAdapter
 from ftd.trinity_adapter import TrinityAirwaysAdapter
@@ -51,6 +51,41 @@ def test_carrier_names_include_registered_adapters():
 def test_every_carrier_has_an_icon():
     html = INDEX_HTML.read_text(encoding="utf-8")
     assert [c for c in CARRIER_NAMES if f'<symbol id="al-{c}"' not in html] == []
+
+
+def test_holidays_come_from_calendar_and_survive_an_outage(tmp_path, monkeypatch):
+    calls = []
+
+    def saved(url):
+        calls.append(url)
+        name = "kr" if "south_korea" in url else "jp"
+        return (RAW / f"holidays_{name}_20261225.ics").read_text(encoding="utf-8")
+
+    monkeypatch.setattr(web, "_fetch_text", saved)
+    app = create_app(tmp_path / "none.db")
+    client = _ASGIClient(app)
+    got = client.get("/api/holidays").json()
+    assert got["KR"]["2027-02-07"] == "설날"
+    assert got["KR"]["2027-02-09"] == "설날 대체휴일"
+    assert got["JP"]["2027-03-22"] == "춘분 대체휴일"
+    assert "2027-05-08" not in got["KR"]  # 어버이날은 쉬는 날이 아니다
+    assert not [n for n in got["JP"].values() if n.isascii()]
+
+    client.get("/api/holidays")
+    assert len(calls) == 2  # 나라마다 한 번만 받는다
+
+    def down(url):
+        raise OSError("down")
+
+    monkeypatch.setattr(web, "_fetch_text", down)
+    app.state.holidays = {k: (0, days) for k, (_, days) in app.state.holidays.items()}
+    assert client.get("/api/holidays").json() == got
+    assert _ASGIClient(create_app(tmp_path / "none.db")).get("/api/holidays").json() == {"KR": {}, "JP": {}}
+
+
+def test_holiday_calendar_without_events_is_an_error():
+    with pytest.raises(ValueError):
+        web.parse_holidays("<html></html>")
 
 
 def test_airport_display_fallback_fills_missing_name():
