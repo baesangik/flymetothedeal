@@ -314,7 +314,7 @@ function renderCities() {
     }
     box.append(el);
   }
-  const at = result.at ? result.at.slice(0, 16).replace("T", " ") + " UTC" : "-";
+  const at = result.at ? new Date(result.at).toLocaleString("ko-KR", { timeZone: "Asia/Seoul", month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : "-";
   box.insertAdjacentHTML("beforeend", `<div class="foot" style="border:0">${result.rows === result.all ? "출발일마다 가장 싼 일정 1건. " : ""}왕복 달력 가격의 합(추정). 최근 수집 ${at}</div>`);
 }
 
