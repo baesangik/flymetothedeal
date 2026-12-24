@@ -295,7 +295,8 @@ def test_lowest_multi_joins_two_cities_on_one_airline(tmp_path, monkeypatch):
         "origins": "CJJ", "candidates": "KIX,FUK", "multi": "true",
         "min_nights": 1, "max_nights": 5,
     }).json()
-    assert [d["visits"] for d in data["destinations"]] == [["FUK", "KIX"], ["KIX", "FUK"]]
+    assert [d["visits"] for d in data["destinations"]] == [
+        ["FUK"], ["FUK", "KIX"], ["KIX", "FUK"], ["KIX"]]
     for destination in data["destinations"]:
         assert 0 < len(destination["journeys"]) <= OPEN_JAW_PER_ROUTE
         for journey in destination["journeys"]:
@@ -305,6 +306,10 @@ def test_lowest_multi_joins_two_cities_on_one_airline(tmp_path, monkeypatch):
             assert 1 <= journey["nights"] <= 5
             assert all(journey["obs_ids"])
             # 철도비는 항공 총액에 섞지 않고, 더한 예상가를 따로 준다.
+            if len(destination["visits"]) == 1:  # 왕복도 함께 나오고 철도비가 없다
+                assert journey["rail"] is None
+                assert journey["estimate_amount"] == journey["total_amount"]
+                continue
             assert journey["rail"]["kind"] == "신칸센"
             assert journey["rail"]["amount"] == round(journey["rail"]["yen"] * 8.2416 / 100) * 100
             assert journey["estimate_amount"] == (

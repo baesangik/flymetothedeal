@@ -182,7 +182,7 @@
       <button data-v="round" aria-pressed="true">왕복</button>
       <button data-v="multi">다구간</button>
     </div>
-    <div class="sub" id="trip-sub"><span class="label">한 도시로 들어가 다른 도시에서 돌아옵니다. 항공사는 하나. 도시 사이는 철도로 어림하고, 공항에서 시내까지는 빠져 있습니다.</span></div>
+    <div class="sub" id="trip-sub"><span class="label">왕복에 더해, 한 도시로 들어가 다른 도시에서 돌아오는 일정도 찾습니다. 항공사는 하나. 도시 사이는 철도로 어림하고, 공항에서 시내까지는 빠져 있습니다.</span></div>
     <div class="row" data-group="len">
       <button data-v="any" aria-pressed="true">알빠노</button>
       <button data-v="range">n박 n일</button>
@@ -211,7 +211,9 @@
 <script>
 const $ = (s) => document.querySelector(s);
 const state = { trip: "round", len: "any", when: "any", dest: new Set() };
-let KR = [], JP = [], NAMES = {}, FULL = {};
+// 목적지는 도시로 고른다. CITY는 도시 이름 → 공항들(도쿄 = 하네다·나리타).
+let KR = [], JP = [], NAMES = {}, CITY = new Map();
+const NO_HOME = ["CJU"]; // 출발·최종 도착에서 뺄 한국 공항
 
 function today() {
   const d = new Date();
@@ -242,15 +244,14 @@ $("#d-from").value = today(); $("#d-from").min = today(); $("#d-to").min = today
 $("#dest-btn").onclick = () => $("#dest").classList.toggle("on");
 function renderDest() {
   const box = $("#dest"); box.innerHTML = "";
-  const opts = [[null, "어디든지"], ...JP.map((c) => [c, NAMES[c] || c])];
-  for (const [code, name] of opts) {
+  for (const city of [null, ...CITY.keys()]) {
     const b = document.createElement("button");
-    b.textContent = name; b.title = code || "";
-    b.setAttribute("aria-pressed", code ? state.dest.has(code) : !state.dest.size);
+    b.textContent = city || "어디든지"; b.title = city ? CITY.get(city).join(", ") : "";
+    b.setAttribute("aria-pressed", city ? state.dest.has(city) : !state.dest.size);
     b.onclick = () => {
-      if (!code) { state.dest.clear(); box.classList.remove("on"); }
-      else if (!state.dest.delete(code)) state.dest.add(code);
-      const names = [...state.dest].map((c) => NAMES[c] || c);
+      if (!city) { state.dest.clear(); box.classList.remove("on"); }
+      else if (!state.dest.delete(city)) state.dest.add(city);
+      const names = [...state.dest];
       $("#dest-btn").textContent = `목적지 [ ${names.length > 3 ? `${names.slice(0, 3).join(", ")} 외 ${names.length - 3}곳` : names.join(", ") || "어디든지"} ]`;
       renderDest();
     };
@@ -262,12 +263,12 @@ function renderDest() {
 fetch("/api/airports").then((r) => r.json()).then((j) => {
   for (const a of j.airports) {
     if (!a.price_count) continue;
-    FULL[a.iata] = a.name || a.iata;
-    NAMES[a.iata] = FULL[a.iata].split("/")[0];
-    if (a.country === "KR") KR.push(a.iata);
+    NAMES[a.iata] = (a.name || a.iata).split("/")[0];
+    if (a.country === "KR" && !NO_HOME.includes(a.iata)) KR.push(a.iata);
     if (a.country === "JP") JP.push(a.iata);
   }
   JP.sort((a, b) => NAMES[a].localeCompare(NAMES[b], "ko"));
+  for (const c of JP) CITY.set(NAMES[c], [...(CITY.get(NAMES[c]) || []), c]);
   renderDest();
 });
 
@@ -282,14 +283,14 @@ let result = null; // { all, rows, trips, params, carriers, at, soon }
 
 $("#go").onclick = async () => {
   if (!KR.length) return;
-  const multi = state.trip === "multi", dest = [...state.dest];
+  const multi = state.trip === "multi", dest = [...state.dest].flatMap((c) => CITY.get(c));
   const p = new URLSearchParams({
-    origins: KR.join(","), candidates: (dest.length > (multi ? 1 : 0) ? dest : JP).join(","),
+    origins: KR.join(","), candidates: (state.dest.size > (multi ? 1 : 0) ? dest : JP).join(","),
     date_from: today(), min_nights: multi ? 1 : 0, max_nights: 14,
   });
   if (multi) {
     p.set("multi", true);
-    if (dest.length === 1) p.set("include", dest[0]); // 한 곳만 고르면 나머지 한 도시는 어디든지
+    if (state.dest.size === 1) p.set("include", dest.join(",")); // 한 도시만 고르면 다른 한 도시는 어디든지
     if (state.when === "soon") p.set("soon", true);
   }
   if (state.len === "range") { p.set("min_nights", $("#n-from").value); p.set("max_nights", $("#n-to").value); }
@@ -309,8 +310,7 @@ $("#go").onclick = async () => {
     if (!r.ok) throw new Error(j.detail ? JSON.stringify(j.detail) : r.status);
     const rows = j.destinations.flatMap((d) => d.journeys);
     if (!rows.length) {
-      const cut = j.no_rail.length ? ` ${j.no_rail.map((c) => NAMES[c] || c).join(", ")}은(는) 다른 도시와 철도로 이어지지 않아 다구간에서 빠집니다.` : "";
-      out.innerHTML = `<div class="panel msg">조건에 맞는 가격이 없습니다.${cut}</div>`; return;
+      out.innerHTML = '<div class="panel msg">조건에 맞는 가격이 없습니다.</div>'; return;
     }
     result = { all: rows, rows, soon, multi, noRail: j.no_rail, rate: j.rate, params: p, trips: j.trips, carriers: j.carrier_names, at: j.latest_observed_at };
     sortRows(rows);
@@ -345,7 +345,7 @@ function item(x, title) {
   const info = `${nights(x.nights)} · ${airline(x.carrier)}`;
   const same = x.same_price_returns;
   const tie = same.length ? `<span class="s">복귀 ${same.slice(0, 3).map(fmt).join(", ")}${same.length > 3 ? ` 외 ${same.length - 3}일` : ""}도 같은 가격</span>` : "";
-  const path = result.multi ? `${x.route[0]}→${x.route[1]}, ${x.route[2]}→${x.route[3]}` : x.route.join("→");
+  const path = x.route.length > 3 ? `${x.route[0]}→${x.route[1]}, ${x.route[2]}→${x.route[3]}` : x.route.join("→");
   const route = `<span class="s">${path}</span>`;
   const legs = result.multi ? `<span class="s">가는 편 ${won(x.amounts[0])} + 오는 편 ${won(x.amounts[1])}</span>` : "";
   const price = `<span class="p">${won(x.total_amount)}</span>`;
@@ -355,16 +355,15 @@ function item(x, title) {
     <span class="s">${title ? `${when} · ${info}` : `${info} · ${path}`}</span>${legs}${tie}${sum}</div>`;
 }
 
-// 다구간 제목은 "들어가는 도시 → 나오는 도시". 이름이 같으면(도쿄 두 공항) 공항까지 적는다.
+// 다구간 제목은 "들어가는 도시 → 나오는 도시". 같은 도시면(도쿄 두 공항) 그냥 그 도시다. 공항은 코드로만 보인다.
 function place(x) {
   const [a, b] = x.route.slice(1, -1), name = (c) => NAMES[c] || c;
-  if (!b) return name(a);
-  return name(a) === name(b) ? `${FULL[a]} → ${FULL[b]}` : `${name(a)} → ${name(b)}`;
+  return !b || name(a) === name(b) ? name(a) : `${name(a)} → ${name(b)}`;
 }
 
 function railNote() {
   const cut = result.noRail.map((c) => NAMES[c] || c).join(", "), { krw_per_jpy: k, day } = result.rate;
-  return `순서와 달력은 철도비를 더한 예상가 기준. 철도비는 중심역 사이 정가(지정석, 평상시)를 100엔=${Math.round(k * 100)}원(${fmt(day)})으로 바꾼 어림값이고 공항에서 시내까지는 별도입니다.${cut ? ` 철도로 못 가는 ${cut} 제외.` : ""}`;
+  return `순서와 달력은 철도비를 더한 예상가 기준. 철도비는 중심역 사이 정가(지정석, 평상시)를 100엔=${Math.round(k * 100)}원(${fmt(day)})으로 바꾼 어림값이고 공항에서 시내까지는 별도입니다.${cut ? ` 철도로 못 가는 ${cut}은(는) 왕복만.` : ""}`;
 }
 
 function renderCities(limit = 30) {
@@ -384,7 +383,7 @@ function renderCities(limit = 30) {
       const fold = document.createElement("button"), more = document.createElement("div");
       fold.className = "fold"; more.className = "more"; more.hidden = true;
       fold.setAttribute("aria-expanded", false);
-      fold.innerHTML = `<span>${result.soon ? "다음 일정" : "다음 최저가"} ${wonEst(cost(rest[0]))}${rest.length > 1 ? ` 외 ${(rest.length - 1).toLocaleString("ko-KR")}건` : ""}</span><i></i>`;
+      fold.innerHTML = `<span>${result.soon ? "다음 일정" : "다음 최저가"} ${(rest[0].rail ? wonEst : won)(cost(rest[0]))}${rest.length > 1 ? ` 외 ${(rest.length - 1).toLocaleString("ko-KR")}건` : ""}</span><i></i>`;
       let shown = 0;
       const grow = () => {
         more.querySelector(".fold")?.remove();
@@ -449,12 +448,11 @@ function tripMap(x) {
   };
   const leg = (d, color) => `<path class="leg" d="${d}" style="stroke:${color}"/>`;
   const names = r.map((c) => NAMES[c] || c);
-  const label = (i) => names.some((v, j) => v === names[i] && r[j] !== r[i]) ? FULL[r[i]] || r[i] : names[i];
   const dots = r.map((c, i) => {
     if (r.indexOf(c) !== i) return "";
     const [a, b] = P[i], left = a < W / 2 - 1;
     return `<circle cx="${a}" cy="${b}" r="4" fill="var(--bg)" stroke="var(--fg)" stroke-width="2"/>
-      <text x="${a + (left ? -9 : 9)}" y="${b + 4}" text-anchor="${left ? "end" : "start"}">${label(i)}</text>`;
+      <text x="${a + (left ? -9 : 9)}" y="${b + 4}" text-anchor="${left ? "end" : "start"}">${names.indexOf(names[i]) === i ? names[i] : ""}</text>`;
   }).join("");
   // 그려지는 순서대로: 가는 편 → (다구간) 일본 안 이동은 직선 → 오는 편
   return `<div class="map"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${names.join(" → ")}">

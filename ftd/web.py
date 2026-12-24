@@ -954,10 +954,10 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
             date | None, Query(description="이날 떠나거나 돌아오는 일정만, 날짜 짝마다 1건")
         ] = None,
         multi: Annotated[
-            bool, Query(description="다구간: 한 도시로 들어가 다른 도시에서 돌아오는 여정")
+            bool, Query(description="다구간: 왕복에 더해 한 도시로 들어가 다른 도시에서 돌아오는 여정")
         ] = False,
         include: Annotated[
-            str | None, Query(description="다구간에서 들어가거나 나오는 도시로 꼭 넣을 공항")
+            str | None, Query(description="다구간에서 들어가거나 나오는 곳으로 꼭 넣을 공항. 쉼표로 여럿이면 그중 하나")
         ] = None,
         soon: Annotated[
             bool, Query(description="다구간에서 도시 짝마다 싼 날 대신 빠른 날을 남긴다")
@@ -965,10 +965,10 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
     ) -> dict[str, Any]:
         """목적지 1곳 왕복을 목적지·출발일마다 최저 1건씩 돌려준다.
 
-        ``multi``면 목적지 1곳 대신 (들어가는 도시, 나오는 도시) 짝마다 돌려준다.
+        ``multi``면 왕복에 (들어가는 도시, 나오는 도시) 짝을 더해 돌려준다.
         두 항공 구간은 같은 항공사다. ``total_amount``는 항공권만이고, 도시 사이 철도비는
         ``rail``에, 둘을 더한 예상가는 ``estimate_amount``에 따로 싣는다. 철도로 이어지지
-        않는 도시 짝은 빼고, 어떤 도시와도 이어지지 않는 곳은 ``no_rail``로 알린다.
+        않는 도시 짝은 빼고, 왕복만 되는(다른 곳과 이어지지 않는) 곳은 ``no_rail``로 알린다.
         ``touch``가 없으면 짝마다 ``OPEN_JAW_PER_ROUTE``건만 싣는다.
 
         ``trips``는 목적지를 통틀어 출발일·복귀일 짝마다의 최저 총액이다(달력용).
@@ -981,8 +981,8 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
             date_to = min(filter(None, (date_to, touch + reach)))
         origin_codes = _normalize_iata_list(origins, "origins")
         candidate_codes = _normalize_iata_list(candidates, "candidates")
-        include_code = _normalize_iata(include, "include") if include and multi else None
-        if include_code and include_code not in candidate_codes:
+        include_codes = _normalize_optional_iata_list(include, "include") if multi else []
+        if not set(include_codes) <= set(candidate_codes):
             raise HTTPException(status_code=422, detail="include는 candidates 안에 있어야 합니다.")
         if multi and len(candidate_codes) < 2:
             raise HTTPException(status_code=422, detail="다구간은 목적지가 2곳 이상 필요합니다.")
@@ -1030,12 +1030,14 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
                 fares = itinerary.load_fares(conn, itinerary.JourneyQuery(
                     legs=tuple(legs.values()), _allow_ground_gaps=True
                 ))
-            links, rate = {}, None
+            links, linked, rate = {}, set(), None
             if multi:
                 rate = await asyncio.to_thread(current_rate)
                 links = rail.links(candidate_codes, date.today())
+                linked = {code for pair in links for code in pair}
+                links |= {(code, code): rail.Link(0, 0, None) for code in candidate_codes}
                 found, pairs = itinerary.lowest_open_jaw(
-                    fares, origin_codes, candidate_codes, include=include_code,
+                    fares, origin_codes, candidate_codes, include=include_codes,
                     min_nights=min_nights, max_nights=max_nights,
                     weekend_only=weekend, touch=touch, soon=soon,
                     per_route=None if touch else OPEN_JAW_PER_ROUTE,
@@ -1068,12 +1070,11 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
             }
 
         observed = [fare.observed_at for fare in fares if fare.observed_at]
-        linked = {code for pair in links for code in pair}
         return {
             "destinations": [
                 {
                     "airport": _airport(airport_rows[visits[0]], visits[0]),
-                    "visits": list(visits),
+                    "visits": list(dict.fromkeys(visits)),
                     "journeys": [
                         {
                             "depart_date": low.air_journey.depart_date.isoformat(),

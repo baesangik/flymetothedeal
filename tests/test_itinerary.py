@@ -812,14 +812,17 @@ HOMES, CITIES = ("ICN", "CJJ", "PUS"), ("KIX", "FUK", "CTS")
 
 @pytest.mark.parametrize("options", [
     {},
-    {"include": "FUK"},
+    {"include": ("FUK",)},
     {"weekend_only": True, "max_nights": 2},
     {"touch": date(2027, 1, 15)},
     # 도시 짝마다 다른 이동 비용. 없는 짝(KIX-CTS)은 갈 수 없는 곳이라 빠져야 한다.
     {"ground": {("KIX", "FUK"): 126_300, ("FUK", "KIX"): 126_300,
                 ("FUK", "CTS"): 5_000, ("CTS", "FUK"): 5_000}},
     {"ground": {("KIX", "CTS"): 0, ("CTS", "KIX"): 0, ("KIX", "FUK"): 90_000,
-                ("FUK", "KIX"): 90_000}, "include": "KIX"},
+                ("FUK", "KIX"): 90_000}, "include": ("KIX",)},
+    # 같은 도시 짝을 주면 왕복도 함께 나온다.
+    {"ground": {("KIX", "KIX"): 0, ("CTS", "CTS"): 0, ("KIX", "FUK"): 5_000},
+     "include": ("KIX", "CTS")},
 ])
 def test_open_jaw_matches_brute_force(open_jaw_fares, options):
     given = {"min_nights": 1, "max_nights": 5, **options}
@@ -843,9 +846,9 @@ def test_open_jaw_matches_brute_force(open_jaw_fares, options):
                 continue
             for back in backs.get((out.carrier, back_day), ()):
                 visits = (out.destination, back.origin)
-                if visits[0] == visits[1] or (include and include not in visits):
+                if include and not set(include) & set(visits):
                     continue
-                if ground is not None and visits not in ground:
+                if visits[0] == visits[1] if ground is None else visits not in ground:
                     continue
                 total = out.amount + back.amount
                 key = (visits, day, back_day if touch else None)
@@ -864,8 +867,9 @@ def test_open_jaw_matches_brute_force(open_jaw_fares, options):
         for low in lows:
             out, back = low.air_journey.fares
             assert out.carrier == back.carrier
-            assert (out.destination, back.origin) == visits == low.path.visits
-            assert low.path.points == (out.origin, *visits, back.destination)
+            assert (out.destination, back.origin) == visits
+            assert low.path.visits == tuple(dict.fromkeys(visits))
+            assert low.path.points == (out.origin, *low.path.visits, back.destination)
 
 
 def test_open_jaw_per_route_keeps_the_cheapest_or_earliest(open_jaw_fares):

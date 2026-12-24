@@ -38,6 +38,7 @@ from __future__ import annotations
 import heapq
 import sqlite3
 from bisect import bisect_left, bisect_right
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import date, timedelta
 from itertools import combinations, permutations
@@ -1046,7 +1047,7 @@ def lowest_by_departure(
 
 
 def lowest_open_jaw(
-    fares, homes, cities, *, include: str | None = None, min_nights: int = 0,
+    fares, homes, cities, *, include: Collection[str] = (), min_nights: int = 0,
     max_nights: int = 14, weekend_only: bool = False, touch: date | None = None,
     soon: bool = False, per_route: int | None = None,
     ground: dict[tuple[str, str], int] | None = None,
@@ -1058,19 +1059,20 @@ def lowest_open_jaw(
 
     :func:`lowest_by_departure`의 두 도시판이고 순수함수다. 두 항공 구간은 같은
     항공사로만 잇는다. ``ground``는 도시 짝마다의 이동 비용이고, 주면 거기 없는
-    짝은 갈 수 없는 것으로 보고 뺀다. 이 비용은 추정이라 ``DepartureLow``의 항공
+    짝은 갈 수 없는 것으로 보고 뺀다. ``(도시, 도시)`` 짝도 주면 그 도시 왕복도 함께
+    찾는다(주지 않으면 왕복은 뺀다). 이 비용은 추정이라 ``DepartureLow``의 항공
     총액에는 넣지 않고 두 번째 값의 총액에만 더한다. ``fares``는 통화·판매국·기간이 이미 걸러진
     :func:`load_fares` 결과여야 한다.
 
-    ``include``를 주면 그 도시로 들어가거나 그 도시에서 나오는 짝만 본다.
+    ``include``를 주면 그 공항들 중 하나로 들어가거나 나오는 짝만 본다.
     ``per_route``는 짝마다 남길 건수이며 총액순(``soon``이면 출발일순)으로 자른다.
     두 번째 값은 자르기 전 전체에서 (출발일, 복귀일)마다 (최저 총액, 도시 짝)이다.
     """
     homes, cities = set(homes), set(cities)
 
     def allowed(a: str, b: str) -> bool:
-        return a != b and (include is None or include in (a, b)) and (
-            ground is None or (a, b) in ground)
+        return (not include or a in include or b in include) and (
+            a != b if ground is None else (a, b) in ground)
 
     # 항공사 -> 도시 -> 날짜 -> 최저 운임. 한국 쪽 공항은 두 구간이 서로 독립이라
     # 여기서 미리 가장 싼 곳 하나로 줄여도 최저 총액이 바뀌지 않는다.
@@ -1165,7 +1167,7 @@ def lowest_open_jaw(
         if rows:
             result[a, b] = [
                 DepartureLow(
-                    LegendPath(out.origin, (a, b), back.destination, ()),
+                    LegendPath(out.origin, (a,) if a == b else (a, b), back.destination, ()),
                     Journey(rank[2], (out, back)),
                     tuple(same),
                 )
