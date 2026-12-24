@@ -71,6 +71,37 @@
     transform: rotate(45deg); transition: transform .15s; }
   .fold[aria-expanded="true"] i { transform: translateY(4px) rotate(225deg); }
 
+  /* 일정 개요: 누른 일정 아래에 왼쪽 지도, 오른쪽 달력 */
+  .tap { cursor: pointer; }
+  .tap:hover { background: rgba(127,127,127,.08); }
+  .tap:focus-visible { outline: 2px solid var(--fg); outline-offset: -2px; }
+  .ov { display: grid; grid-template-columns: 1fr 1fr; border-top: 1px solid var(--line); }
+  .map { aspect-ratio: 1; background: var(--sea); }
+  .map svg { display: block; width: 100%; height: 100%; }
+  .map text { font-size: 12px; font-weight: 600; fill: var(--fg); paint-order: stroke; stroke: var(--sea);
+    stroke-width: 3.5px; stroke-linejoin: round; }
+  .leg { fill: none; stroke-width: 2.5; stroke-linecap: round; }
+  .plan { display: flex; flex-direction: column; justify-content: center; min-width: 0; padding: 12px 10px;
+    border-left: 1px solid var(--line); background: var(--bg); }
+  .plan:only-child { grid-column: 1 / -1; border-left: 0; }
+  .plan h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; text-align: center; }
+  .week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); text-align: center; font-size: 13px;
+    font-variant-numeric: tabular-nums; }
+  .week > span { padding-bottom: 4px; color: var(--mute); font-size: 11px; }
+  .pd { position: relative; height: 36px; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; line-height: 1.15; color: var(--mute); }
+  .pd small { font-size: 10px; font-weight: 400; }
+  .pd .hol { position: absolute; top: 3px; right: 3px; }
+  .pd.in { background: var(--p2); color: var(--fg); }
+  .pd.end { background: var(--fg); color: var(--bg); font-weight: 700; }
+  .pd.top { border-top: 1px solid var(--fg); }
+  .pd.left { border-left: 1px solid var(--fg); }
+  @media (max-width: 480px) {
+    .ov { grid-template-columns: 1fr; }
+    .map { aspect-ratio: 4 / 3; }
+    .plan { border-left: 0; border-top: 1px solid var(--line); }
+  }
+
   /* 달력: 가격대 4단계를 한 색의 진하기로. 진할수록 싸다. */
   .cal-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px;
     padding: 0 4px 0 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
@@ -320,7 +351,7 @@ function renderCities(limit = 30) {
   for (const [name, [first, ...rest]] of [...cities].slice(0, limit)) {
     const el = document.createElement("section");
     el.className = "panel";
-    el.innerHTML = item(first, name);
+    el.innerHTML = tap(first, name);
     if (rest.length) {
       const fold = document.createElement("button"), more = document.createElement("div");
       fold.className = "fold"; more.className = "more"; more.hidden = true;
@@ -329,7 +360,7 @@ function renderCities(limit = 30) {
       let shown = 0;
       const grow = () => {
         more.querySelector(".fold")?.remove();
-        more.insertAdjacentHTML("beforeend", rest.slice(shown, shown += PAGE).map((x) => item(x)).join(""));
+        more.insertAdjacentHTML("beforeend", rest.slice(shown, shown += PAGE).map((x) => tap(x)).join(""));
         if (shown < rest.length) {
           const b = document.createElement("button");
           b.className = "fold"; b.textContent = `${(rest.length - shown).toLocaleString("ko-KR")}건 더 보기`;
@@ -355,6 +386,110 @@ function renderCities(limit = 30) {
   const at = result.at ? new Date(result.at).toLocaleString("ko-KR", { timeZone: "Asia/Seoul", month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : "-";
   box.insertAdjacentHTML("beforeend", `<div class="foot" style="border:0">${result.rows === result.all ? (result.multi ? `도시 조합마다 ${result.soon ? "빠른" : "싼"} 출발일 20개까지. 다른 날은 달력에서 고르세요. ` : "출발일마다 가장 싼 일정 1건. ") : ""}왕복 달력 가격의 합(추정).${result.multi ? " 도시 사이 이동비는 빠져 있고, 예매는 항공사 다구간 검색에서 확인하세요." : ""} 최근 수집 ${at}</div>`);
 }
+
+// ── 일정 개요 ── 누른 일정 바로 아래에 지도와 달력을 편다. 한 번에 하나만.
+const tap = (x, title) => `<div class="tap" role="button" tabindex="0" aria-expanded="false" data-x="${result.rows.indexOf(x)}">${item(x, title)}</div>`;
+
+// 지도에 찍을 공항 위치 [경도, 위도]. 화면 표시용이고, 여기 없는 공항이 끼면 지도 없이 달력만 보인다.
+const AT = {
+  ICN: [126.44, 37.46], GMP: [126.79, 37.56], CJJ: [127.50, 36.72], TAE: [128.66, 35.90], PUS: [128.94, 35.18], CJU: [126.49, 33.51],
+  CTS: [141.69, 42.78], HKD: [140.82, 41.77], SDJ: [140.92, 38.14], NRT: [140.39, 35.77], HND: [139.78, 35.55], FSZ: [138.19, 34.80],
+  NGO: [136.81, 34.86], KIX: [135.24, 34.43], UKB: [135.22, 34.63], TKS: [134.61, 34.13], TAK: [134.02, 34.21], MYJ: [132.70, 33.83],
+  HIJ: [132.92, 34.44], OIT: [131.74, 33.48], KKJ: [131.03, 33.85], FUK: [130.45, 33.59], HSG: [130.30, 33.15], KMJ: [130.86, 32.84],
+  KOJ: [130.72, 31.80], OKA: [127.65, 26.20], SHI: [125.14, 24.83], ISG: [124.25, 24.40],
+};
+
+function tripMap(x) {
+  const r = x.route, W = 280, H = innerWidth <= 480 ? 210 : 280;
+  if (r.some((c) => !AT[c])) return "";
+  const merc = ([lon, lat]) => [lon * R0, -Math.log(Math.tan(Math.PI / 4 + lat * R0 / 2))];
+  const all = r.map((c) => merc(AT[c])), axis = (i) => all.map((p) => p[i]);
+  const mid = (a) => (Math.min(...a) + Math.max(...a)) / 2, span = (a) => Math.max(...a) - Math.min(...a);
+  // 여정이 들어차게 맞추되, 가까운 노선도 한국과 서일본이 함께 보이는 데까지만 당긴다.
+  const k = Math.min((W - 130) / span(axis(0)), (H - 90) / span(axis(1)), W / 0.32);
+  const pr = (p) => { const [a, b] = merc(p); return [W / 2 + (a - mid(axis(0))) * k, H / 2 + (b - mid(axis(1))) * k]; };
+  const land = (rings) => rings.map((g) => "M" + g.map((p) => pr(p).map((v) => v.toFixed(1)).join(",")).join("L") + "Z").join("");
+
+  const P = r.map((c) => pr(AT[c])), n = P.length - 1;
+  // 두 항공편은 같은 쪽(한국→일본 방향의 위쪽)으로 휜다. 오는 편을 덜 휘게 해서 겹치지 않는다.
+  const dir = [P[1][0] + P[n - 1][0] - P[0][0] - P[n][0], P[1][1] + P[n - 1][1] - P[0][1] - P[n][1]];
+  const up = dir[0] >= 0 ? [dir[1], -dir[0]] : [-dir[1], dir[0]];
+  const arc = (p, q, bend) => {
+    let v = [q[1] - p[1], p[0] - q[0]];
+    if (v[0] * up[0] + v[1] * up[1] < 0) v = [-v[0], -v[1]];
+    return `M${p}Q${(p[0] + q[0]) / 2 + v[0] * bend},${(p[1] + q[1]) / 2 + v[1] * bend} ${q}`;
+  };
+  const leg = (d, color) => `<path class="leg" d="${d}" style="stroke:${color}"/>`;
+  const names = r.map((c) => NAMES[c] || c);
+  const label = (i) => names.some((v, j) => v === names[i] && r[j] !== r[i]) ? FULL[r[i]] || r[i] : names[i];
+  const dots = r.map((c, i) => {
+    if (r.indexOf(c) !== i) return "";
+    const [a, b] = P[i], left = a < W / 2 - 1;
+    return `<circle cx="${a}" cy="${b}" r="4" fill="var(--bg)" stroke="var(--fg)" stroke-width="2"/>
+      <text x="${a + (left ? -9 : 9)}" y="${b + 4}" text-anchor="${left ? "end" : "start"}">${label(i)}</text>`;
+  }).join("");
+  // 그려지는 순서대로: 가는 편 → (다구간) 일본 안 이동은 직선 → 오는 편
+  return `<div class="map"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${names.join(" → ")}">
+    <path d="${land(LAND)}" fill="var(--land)"/><path d="${land(HI)}" fill="var(--hi)"/>
+    ${leg(arc(P[0], P[1], .32), "var(--p0)")}${n > 2 ? leg(`M${P[1]}L${P[2]}`, "var(--rail, var(--mute))") : ""}${leg(arc(P[n - 1], P[n], .16), "var(--fg)")}
+    ${dots}</svg></div>`;
+}
+
+// 선이 출발지에서 도착지까지 한 붓으로 이어 그려진다.
+function drawTrip(map) {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  if (map.getAnimations({ subtree: true }).some((a) => a.playState !== "finished")) return;
+  let delay = 0;
+  for (const p of map.querySelectorAll(".leg")) {
+    const len = p.getTotalLength(), duration = Math.min(1100, 350 + len * 5);
+    p.style.strokeDasharray = `${len} ${len + 9}`; // 둥근 선 끝이 시작 전에 점으로 비치지 않게 간격을 더 둔다
+    p.animate([{ strokeDashoffset: len + 4 }, { strokeDashoffset: 0 }], { duration, delay, easing: "ease-in-out", fill: "backwards" });
+    delay += duration;
+  }
+}
+
+// 한 달 안이면 그 달 전체, 달을 넘기면 일정 앞뒤 5주를 끊지 않고 잇고 달이 바뀌는 곳에 선을 긋는다.
+function tripDays(x) {
+  const at = (s) => new Date(s + "T00:00:00"), plus = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+  const key = (d) => iso(d.getFullYear(), d.getMonth(), d.getDate());
+  const a = at(x.depart_date), b = at(x.last_date), y = a.getFullYear(), m = a.getMonth();
+  const cross = y !== b.getFullYear() || m !== b.getMonth();
+  let from = new Date(y, m, 1), to = new Date(y, m + 1, 0);
+  if (cross) {
+    from = plus(a, -a.getDay()); to = plus(b, 6 - b.getDay());
+    const weeks = () => Math.round((to - from) / 6048e5);
+    if (weeks() < 5) from = plus(from, -7);
+    while (weeks() < 5) to = plus(to, 7);
+  }
+  let html = [...DOW].map((d) => `<span>${d}</span>`).join("");
+  for (let d = from; d <= to; d = plus(d, 1)) {
+    const s = key(d), day = d.getDate(), end = s === x.depart_date || s === x.last_date;
+    const cls = ["pd", end ? "end" : s > x.depart_date && s < x.last_date ? "in" : ""];
+    // 달의 첫 주는 위에, 1일은 왼쪽에 선이 서서 계단 모양 경계가 된다.
+    if (cross && key(d) >= key(new Date(y, m + 1, 1)) && day <= 7) cls.push("top");
+    if (cross && key(d) >= key(new Date(y, m + 1, 1)) && day === 1 && d.getDay()) cls.push("left");
+    const hol = ["KR", "JP"].filter((c) => HOL[c][s]).map((c) => `<b class="${c.toLowerCase()}"></b>`).join("");
+    html += `<div class="${cls.join(" ")}"${d === from ? ` style="grid-column:${d.getDay() + 1}"` : ""}${hol ? ` title="${holName(s)}"` : ""}>
+      <span>${cross && day === 1 ? `${d.getMonth() + 1}/1` : day}</span>${end ? `<small>${x.depart_date === x.last_date ? "당일" : s === x.depart_date ? "출발" : "복귀"}</small>` : ""}${hol && `<span class="hol">${hol}</span>`}</div>`;
+  }
+  const title = !cross ? `${y}년 ${m + 1}월` : `${m + 1}월 – ${b.getMonth() + 1}월`;
+  return `<div class="plan"><h3>${title}</h3><div class="week">${html}</div></div>`;
+}
+
+function toggleTrip(el) {
+  const open = el.getAttribute("aria-expanded") === "true";
+  document.querySelectorAll(".ov").forEach((o) => { o.previousElementSibling.setAttribute("aria-expanded", false); o.remove(); });
+  if (open) return;
+  const x = result.rows[el.dataset.x], ov = document.createElement("div");
+  ov.className = "ov"; ov.innerHTML = tripMap(x) + tripDays(x);
+  el.after(ov); el.setAttribute("aria-expanded", true);
+  const map = ov.querySelector(".map");
+  if (map) { map.onpointerenter = map.onclick = () => drawTrip(map); drawTrip(map); }
+}
+$("#out").addEventListener("click", (e) => { const el = e.target.closest(".tap"); if (el) toggleTrip(el); });
+$("#out").addEventListener("keydown", (e) => {
+  if ((e.key === "Enter" || e.key === " ") && e.target.matches(".tap")) { e.preventDefault(); toggleTrip(e.target); }
+});
 
 // ── 달력: 공휴일 ── 못 받으면 표시만 빠지고 나머지는 그대로 돈다.
 let HOL = { KR: {}, JP: {} };
@@ -545,6 +680,8 @@ const HI = [
   [[132.5,33.3],[132.6,33.9],[133.4,34.2],[134.2,34.3],[134.7,34],[134.3,33.6],[133.6,33.4],[133,32.8],[132.6,32.9]],
   [[130.9,34],[131.4,34.4],[132.2,35],[133.1,35.5],[134.3,35.6],[135.3,35.6],[135.8,35.6],[136,36],[136.7,36.8],[137.1,37],[137.3,36.8],[138.2,37.1],[138.9,37.8],[139.5,38.5],[139.9,39.3],[140,40.2],[140.3,41.2],[141,41.3],[141.5,40.5],[142,39.5],[141.6,38.3],[141,38],[141,37],[140.6,36.3],[140.9,35.7],[140.4,35.1],[139.8,35],[139.7,35.4],[139.2,35.2],[138.8,34.6],[138.2,34.6],[137.3,34.7],[136.9,34.3],[136.3,34],[135.8,33.5],[135.1,34.2],[135.4,34.7],[134.6,34.8],[133.5,34.5],[132.4,34.3],[131.9,33.95],[131,33.95]],
   [[140,41.5],[140.1,42.3],[139.8,42.6],[140.4,43.3],[141.4,43.3],[141.6,44.3],[141.9,45.4],[142.7,44.8],[143.6,44.2],[144.8,43.9],[145.3,44.3],[145.6,43.3],[144.3,42.9],[143.3,42],[141.8,42.6],[141,42.3],[140.4,41.8]],
+  [[124.1,24.35],[124.25,24.33],[124.35,24.6],[124.2,24.5]],
+  [[125.13,24.83],[125.25,24.72],[125.47,24.72],[125.28,24.93]],
   [[127.6,26.1],[127.9,26.4],[128.3,26.8],[128.2,26.9],[127.8,26.6],[127.6,26.3]],
 ];
 const R0 = Math.PI / 180, LON0 = 131, LAT0 = 24;
