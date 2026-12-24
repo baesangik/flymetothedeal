@@ -1045,6 +1045,129 @@ def lowest_by_departure(
     return result, pairs
 
 
+def lowest_open_jaw(
+    fares, homes, cities, *, include: str | None = None, min_nights: int = 0,
+    max_nights: int = 14, weekend_only: bool = False, touch: date | None = None,
+    soon: bool = False, per_route: int | None = None,
+) -> tuple[
+    dict[tuple[str, str], list[DepartureLow]],
+    dict[tuple[date, date], tuple[int, tuple[str, str]]],
+]:
+    """한 도시로 들어가 다른 도시에서 돌아오는 여정을 도시 짝·출발일마다 줄인다.
+
+    :func:`lowest_by_departure`의 두 도시판이고 순수함수다. 두 항공 구간은 같은
+    항공사로만 잇는다. 도시 사이는 레전드 동선처럼 비용을 모르는 가상 국내
+    이동이라 총액에 들어가지 않는다. ``fares``는 통화·판매국·기간이 이미 걸러진
+    :func:`load_fares` 결과여야 한다.
+
+    ``include``를 주면 그 도시로 들어가거나 그 도시에서 나오는 짝만 본다.
+    ``per_route``는 짝마다 남길 건수이며 총액순(``soon``이면 출발일순)으로 자른다.
+    두 번째 값은 자르기 전 전체에서 (출발일, 복귀일)마다 (최저 총액, 도시 짝)이다.
+    """
+    homes, cities = set(homes), set(cities)
+
+    def allowed(a: str, b: str) -> bool:
+        return a != b and (include is None or include in (a, b))
+
+    # 항공사 -> 도시 -> 날짜 -> 최저 운임. 한국 쪽 공항은 두 구간이 서로 독립이라
+    # 여기서 미리 가장 싼 곳 하나로 줄여도 최저 총액이 바뀌지 않는다.
+    outs: dict[str, dict[str, dict[date, Fare]]] = {}
+    backs: dict[str, dict[str, dict[date, Fare]]] = {}
+    for fare in fares:
+        if fare.origin in homes and fare.destination in cities:
+            slot = outs.setdefault(fare.carrier, {}).setdefault(fare.destination, {})
+        elif fare.origin in cities and fare.destination in homes:
+            slot = backs.setdefault(fare.carrier, {}).setdefault(fare.origin, {})
+        else:
+            continue
+        current = slot.get(fare.travel_date)
+        if current is None or _better(fare, current):
+            slot[fare.travel_date] = fare
+
+    # include가 있으면 (그 도시로 입국)과 (그 도시에서 귀국)을 나눠 본다. 나눠 두면
+    # 각 쪽에서 싼 도시 둘만 봐도 서로 다른 도시로 된 최저 짝을 놓치지 않는다.
+    others = cities - {include}
+    sides = [(cities, cities)] if include is None else [({include}, others), (others, {include})]
+
+    def two_cheapest(by_city, group):
+        by_day: dict[date, list[tuple[int, str]]] = {}
+        for city in group & by_city.keys():
+            for day, fare in by_city[city].items():
+                by_day.setdefault(day, []).append((fare.amount, city))
+        return {day: heapq.nsmallest(2, values) for day, values in by_day.items()}
+
+    pairs: dict[tuple[date, date], tuple[int, tuple[str, str]]] = {}
+    best: dict[tuple[str, str], dict[tuple, tuple]] = {}
+    for carrier in sorted(outs.keys() & backs.keys()):
+        out_by, back_by = outs[carrier], backs[carrier]
+        back_days = sorted({day for slot in back_by.values() for day in slot})
+        returns: dict[date, list[date]] = {}
+        for day in {day for slot in out_by.values() for day in slot}:
+            lo = bisect_left(back_days, day + timedelta(days=min_nights))
+            hi = bisect_right(back_days, day + timedelta(days=max_nights))
+            returns[day] = [
+                d for d in back_days[lo:hi]
+                if (not weekend_only or is_weekend_trip(day, d))
+                and (touch is None or touch in (day, d))
+            ]
+
+        for arrive, leave in sides:
+            cheap_out, cheap_back = two_cheapest(out_by, arrive), two_cheapest(back_by, leave)
+            for day, firsts in cheap_out.items():
+                for d in returns[day]:
+                    for amount_a, a in firsts:
+                        for amount_b, b in cheap_back.get(d, ()):
+                            if a == b:
+                                continue
+                            value = (amount_a + amount_b, (a, b))
+                            if (day, d) not in pairs or value < pairs[day, d]:
+                                pairs[day, d] = value
+
+        for b, slot in back_by.items():
+            # 복귀일 선택은 들어간 도시와 무관하므로 출발일마다 한 번만 고른다.
+            choices: dict[date, list[list[date]]] = {}
+            for day, days in returns.items():
+                days = [d for d in days if d in slot]
+                if not days:
+                    continue
+                if touch is None:
+                    amount = min(slot[d].amount for d in days)
+                    choices[day] = [[d for d in days if slot[d].amount == amount]]
+                else:
+                    choices[day] = [[d] for d in days]
+            for a, firsts in out_by.items():
+                if not allowed(a, b):
+                    continue
+                kept = best.setdefault((a, b), {})
+                for day, out in firsts.items():
+                    for same in choices.get(day, ()):
+                        back = slot[same[0]]
+                        key = day if touch is None else (day, same[0])
+                        rank = (out.amount + back.amount, same[0], carrier)
+                        current = kept.get(key)
+                        if current is None or rank < current[0]:
+                            kept[key] = (rank, out, back, same[1:])
+
+    result: dict[tuple[str, str], list[DepartureLow]] = {}
+    for (a, b), kept in sorted(best.items()):
+        rows = list(kept.values())
+        if per_route is not None:
+            order = (lambda r: (r[1].travel_date, r[0])) if soon else (
+                lambda r: (r[0][0], r[1].travel_date, r[0]))
+            rows = heapq.nsmallest(per_route, rows, key=order)
+        if rows:
+            result[a, b] = [
+                DepartureLow(
+                    LegendPath(out.origin, (a, b), back.destination, ()),
+                    Journey(rank[2], (out, back)),
+                    tuple(same),
+                )
+                for rank, out, back, same in sorted(
+                    rows, key=lambda r: (r[1].travel_date, r[2].travel_date))
+            ]
+    return result, pairs
+
+
 def merge_searches(results, *, sort: str, limit: int) -> JourneySearch:
     """:func:`expand_stops`가 만든 구체 경로별 결과를 하나로 합친다.
 

@@ -127,6 +127,11 @@
 <main>
   <h1>최저가탐색</h1>
   <div class="panel">
+    <div class="row" data-group="trip">
+      <button data-v="round" aria-pressed="true">왕복</button>
+      <button data-v="multi">다구간</button>
+    </div>
+    <div class="sub" id="trip-sub"><span class="label">한 도시로 들어가 다른 도시에서 돌아옵니다. 항공사는 하나, 도시 사이 이동비는 별도.</span></div>
     <div class="row" data-group="len">
       <button data-v="any" aria-pressed="true">알빠노</button>
       <button data-v="range">n박 n일</button>
@@ -154,8 +159,8 @@
 </main>
 <script>
 const $ = (s) => document.querySelector(s);
-const state = { len: "any", when: "any", dest: null };
-let KR = [], JP = [], NAMES = {};
+const state = { trip: "round", len: "any", when: "any", dest: new Set() };
+let KR = [], JP = [], NAMES = {}, FULL = {};
 
 function today() {
   const d = new Date();
@@ -168,7 +173,7 @@ document.querySelectorAll(".row[data-group]").forEach((row) => {
     const b = e.target.closest("button"); if (!b) return;
     row.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", x === b));
     state[row.dataset.group] = b.dataset.v;
-    $(`#${row.dataset.group}-sub`).classList.toggle("on", b.dataset.v === "range");
+    $(`#${row.dataset.group}-sub`).classList.toggle("on", ["range", "multi"].includes(b.dataset.v));
   });
 });
 
@@ -190,11 +195,13 @@ function renderDest() {
   for (const [code, name] of opts) {
     const b = document.createElement("button");
     b.textContent = name; b.title = code || "";
-    b.setAttribute("aria-pressed", code === state.dest);
+    b.setAttribute("aria-pressed", code ? state.dest.has(code) : !state.dest.size);
     b.onclick = () => {
-      state.dest = code;
-      $("#dest-btn").textContent = `목적지 [ ${name} ]`;
-      box.classList.remove("on"); renderDest();
+      if (!code) { state.dest.clear(); box.classList.remove("on"); }
+      else if (!state.dest.delete(code)) state.dest.add(code);
+      const names = [...state.dest].map((c) => NAMES[c] || c);
+      $("#dest-btn").textContent = `목적지 [ ${names.length > 3 ? `${names.slice(0, 3).join(", ")} 외 ${names.length - 3}곳` : names.join(", ") || "어디든지"} ]`;
+      renderDest();
     };
     box.appendChild(b);
   }
@@ -204,7 +211,8 @@ function renderDest() {
 fetch("/api/airports").then((r) => r.json()).then((j) => {
   for (const a of j.airports) {
     if (!a.price_count) continue;
-    NAMES[a.iata] = (a.name || a.iata).split("/")[0];
+    FULL[a.iata] = a.name || a.iata;
+    NAMES[a.iata] = FULL[a.iata].split("/")[0];
     if (a.country === "KR") KR.push(a.iata);
     if (a.country === "JP") JP.push(a.iata);
   }
@@ -223,12 +231,18 @@ let result = null; // { all, rows, trips, params, carriers, at, soon }
 
 $("#go").onclick = async () => {
   if (!KR.length) return;
+  const multi = state.trip === "multi", dest = [...state.dest];
   const p = new URLSearchParams({
-    origins: KR.join(","), candidates: state.dest || JP.join(","),
-    date_from: today(), min_nights: 0, max_nights: 14,
+    origins: KR.join(","), candidates: (dest.length > (multi ? 1 : 0) ? dest : JP).join(","),
+    date_from: today(), min_nights: multi ? 1 : 0, max_nights: 14,
   });
+  if (multi) {
+    p.set("multi", true);
+    if (dest.length === 1) p.set("include", dest[0]); // 한 곳만 고르면 나머지 한 도시는 어디든지
+    if (state.when === "soon") p.set("soon", true);
+  }
   if (state.len === "range") { p.set("min_nights", $("#n-from").value); p.set("max_nights", $("#n-to").value); }
-  if (state.len === "day") p.set("max_nights", 0);
+  if (state.len === "day") { p.set("min_nights", 0); p.set("max_nights", 0); }
   if (state.len === "weekend") { p.set("max_nights", 2); p.set("weekend", true); }
   if (state.when === "range") {
     if ($("#d-from").value) p.set("date_from", $("#d-from").value);
@@ -244,7 +258,7 @@ $("#go").onclick = async () => {
     if (!r.ok) throw new Error(j.detail ? JSON.stringify(j.detail) : r.status);
     const rows = j.destinations.flatMap((d) => d.journeys);
     if (!rows.length) { out.innerHTML = '<div class="panel msg">조건에 맞는 가격이 없습니다.</div>'; return; }
-    result = { all: rows, rows, soon, params: p, trips: j.trips, carriers: j.carrier_names, at: j.latest_observed_at };
+    result = { all: rows, rows, soon, multi, params: p, trips: j.trips, carriers: j.carrier_names, at: j.latest_observed_at };
     sortRows(rows);
     out.innerHTML = '<div class="panel" id="cal"></div><div id="cities" style="margin-top:12px"></div>';
     renderCalendar();
@@ -272,21 +286,30 @@ function item(x, title) {
   const info = `${nights(x.nights)} · ${airline(x.carrier)}`;
   const same = x.same_price_returns;
   const tie = same.length ? `<span class="s">복귀 ${same.slice(0, 3).map(fmt).join(", ")}${same.length > 3 ? ` 외 ${same.length - 3}일` : ""}도 같은 가격</span>` : "";
-  const route = `<span class="s">${x.route.join("→")}</span>`;
+  const path = result.multi ? `${x.route[0]}→${x.route[1]}, ${x.route[2]}→${x.route[3]}` : x.route.join("→");
+  const route = `<span class="s">${path}</span>`;
+  const legs = result.multi ? `<span class="s">가는 편 ${won(x.amounts[0])} + 오는 편 ${won(x.amounts[1])}</span>` : "";
   return `<div class="it"><span>${title ? `<b>${title}</b> ${route}` : when}</span><span class="p">${won(x.total_amount)}</span>
-    <span class="s">${title ? `${when} · ${info}` : `${info} · ${x.route.join("→")}`}</span>${tie}</div>`;
+    <span class="s">${title ? `${when} · ${info}` : `${info} · ${path}`}</span>${legs}${tie}</div>`;
 }
 
-function renderCities() {
+// 다구간 제목은 "들어가는 도시 → 나오는 도시". 이름이 같으면(도쿄 두 공항) 공항까지 적는다.
+function place(x) {
+  const [a, b] = x.route.slice(1, -1), name = (c) => NAMES[c] || c;
+  if (!b) return name(a);
+  return name(a) === name(b) ? `${FULL[a]} → ${FULL[b]}` : `${name(a)} → ${name(b)}`;
+}
+
+function renderCities(limit = 30) {
   const box = $("#cities"); box.innerHTML = "";
   // 이미 정렬된 목록을 훑으므로 도시 순서도 각 도시의 첫 일정 순서(기본 최저가순)가 된다.
   const cities = new Map();
   for (const x of result.rows) {
-    const name = NAMES[x.route[1]] || x.route[1];
+    const name = place(x);
     if (!cities.has(name)) cities.set(name, []);
     cities.get(name).push(x);
   }
-  for (const [name, [first, ...rest]] of cities) {
+  for (const [name, [first, ...rest]] of [...cities].slice(0, limit)) {
     const el = document.createElement("section");
     el.className = "panel";
     el.innerHTML = item(first, name);
@@ -314,8 +337,15 @@ function renderCities() {
     }
     box.append(el);
   }
+  if (cities.size > limit) {
+    const b = document.createElement("button");
+    b.className = "panel fold"; b.style.marginTop = "12px";
+    b.textContent = `도시 조합 ${cities.size - limit}개 더 보기`;
+    b.onclick = () => renderCities(limit + 30);
+    box.append(b);
+  }
   const at = result.at ? new Date(result.at).toLocaleString("ko-KR", { timeZone: "Asia/Seoul", month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : "-";
-  box.insertAdjacentHTML("beforeend", `<div class="foot" style="border:0">${result.rows === result.all ? "출발일마다 가장 싼 일정 1건. " : ""}왕복 달력 가격의 합(추정). 최근 수집 ${at}</div>`);
+  box.insertAdjacentHTML("beforeend", `<div class="foot" style="border:0">${result.rows === result.all ? (result.multi ? `도시 조합마다 ${result.soon ? "빠른" : "싼"} 출발일 20개까지. 다른 날은 달력에서 고르세요. ` : "출발일마다 가장 싼 일정 1건. ") : ""}왕복 달력 가격의 합(추정).${result.multi ? " 도시 사이 이동비는 빠져 있고, 예매는 항공사 다구간 검색에서 확인하세요." : ""} 최근 수집 ${at}</div>`);
 }
 
 // ── 달력: 가격대 ──

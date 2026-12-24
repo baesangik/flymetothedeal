@@ -8,6 +8,7 @@ ICN↔KIX·CJJ↔KIX). 기대값도 숫자를 적어 두지 않고, 같은 후�
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, timedelta
 from itertools import product
 from pathlib import Path
@@ -779,3 +780,94 @@ def test_legend_paths_reject_too_small_limit_and_unknown_country():
         itinerary.expand_legend_paths(
             ["ICN"], [], [], ["ICN"], {"ICN": "KR"}, max_visits=1,
         )
+
+
+# ---------------------------------------------------------------------------
+# 다구간(들어가는 도시 != 나오는 도시)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def open_jaw_fares(fares) -> list[itinerary.Fare]:
+    """기존 후보에 트리니티 CJJ↔FUK, PUS↔CTS 실응답을 더해 일본 도시를 셋으로 만든다."""
+    rows = list(fares)
+    for name, origin, destination, start, end in (
+        ("trinity_cjjfuk_rt_20260913.json", "CJJ", "FUK", "2026-09-13", "2027-03-28"),
+        ("trinity_puscts_rt_20261220_saleend.json", "PUS", "CTS", "2026-12-20", "2027-10-31"),
+    ):
+        capture = replace(_trinity_capture(name, origin, destination),
+                          req_date_from=start, req_date_to=end)
+        for obs in TrinityAirwaysAdapter(profile_dir=None).parse(capture):
+            if obs.amount is not None:
+                rows.append(itinerary.Fare(
+                    carrier=obs.carrier, origin=obs.origin, destination=obs.destination,
+                    travel_date=obs.travel_date, amount=obs.amount,
+                    trip_type=obs.trip_type, obs_id=len(rows) + 1,
+                ))
+    return rows
+
+
+HOMES, CITIES = ("ICN", "CJJ", "PUS"), ("KIX", "FUK", "CTS")
+
+
+@pytest.mark.parametrize("options", [
+    {},
+    {"include": "FUK"},
+    {"weekend_only": True, "max_nights": 2},
+    {"touch": date(2027, 1, 15)},
+])
+def test_open_jaw_matches_brute_force(open_jaw_fares, options):
+    given = {"min_nights": 1, "max_nights": 5, **options}
+    found, pairs = itinerary.lowest_open_jaw(open_jaw_fares, HOMES, CITIES, **given)
+
+    touch, include = given.get("touch"), given.get("include")
+    backs: dict[tuple[str, date], list] = {}
+    for fare in open_jaw_fares:
+        if fare.origin in CITIES:
+            backs.setdefault((fare.carrier, fare.travel_date), []).append(fare)
+    by_route: dict[tuple, int] = {}
+    by_days: dict[tuple, int] = {}
+    for out in open_jaw_fares:
+        if out.destination not in CITIES:
+            continue
+        for n in range(given["min_nights"], given["max_nights"] + 1):
+            day, back_day = out.travel_date, out.travel_date + timedelta(days=n)
+            if given.get("weekend_only") and not itinerary.is_weekend_trip(day, back_day):
+                continue
+            if touch and touch not in (day, back_day):
+                continue
+            for back in backs.get((out.carrier, back_day), ()):
+                visits = (out.destination, back.origin)
+                if visits[0] == visits[1] or (include and include not in visits):
+                    continue
+                total = out.amount + back.amount
+                key = (visits, day, back_day if touch else None)
+                by_route[key] = min(total, by_route.get(key, total))
+                by_days[day, back_day] = min(total, by_days.get((day, back_day), total))
+
+    assert by_route
+    assert {
+        (visits, low.air_journey.depart_date, low.air_journey.last_date if touch else None):
+            low.air_journey.total_amount
+        for visits, lows in found.items() for low in lows
+    } == by_route
+    assert {days: total for days, (total, _) in pairs.items()} == by_days
+    for visits, lows in found.items():
+        for low in lows:
+            out, back = low.air_journey.fares
+            assert out.carrier == back.carrier
+            assert (out.destination, back.origin) == visits == low.path.visits
+            assert low.path.points == (out.origin, *visits, back.destination)
+
+
+def test_open_jaw_per_route_keeps_the_cheapest_or_earliest(open_jaw_fares):
+    full, all_pairs = itinerary.lowest_open_jaw(open_jaw_fares, HOMES, CITIES, min_nights=1)
+    cheap, pairs = itinerary.lowest_open_jaw(
+        open_jaw_fares, HOMES, CITIES, min_nights=1, per_route=3)
+    early, _ = itinerary.lowest_open_jaw(
+        open_jaw_fares, HOMES, CITIES, min_nights=1, per_route=3, soon=True)
+    assert pairs == all_pairs          # 달력은 자르기 전 전체를 본다
+    for visits, lows in full.items():
+        totals = sorted(low.air_journey.total_amount for low in lows)
+        assert sorted(low.air_journey.total_amount for low in cheap[visits]) == totals[:3]
+        assert early[visits] == lows[:3]

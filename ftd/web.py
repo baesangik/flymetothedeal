@@ -30,6 +30,10 @@ CARRIER_NAMES = {
     "MM": "피치항공",
 }
 
+# 다구간은 도시 짝이 수백 개라 출발일을 전부 실으면 응답이 수 MB가 된다. 짝마다 이만큼만
+# 싣고, 나머지 날짜는 달력에서 날을 골랐을 때(touch) 준다.
+OPEN_JAW_PER_ROUTE = 20
+
 # `airport` 테이블은 항공사 응답으로만 채운다(db.upsert_airports). 이스타항공의
 # 노선 API(departureRoute/arrivalRoute)는 stationCode만 주고 이름 필드가 없어서
 # TKS 같은 공항은 이름 없이 저장된다. 여기 표시용 보조 매핑은 DB나 수집 규칙을
@@ -877,8 +881,21 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
         touch: Annotated[
             date | None, Query(description="이날 떠나거나 돌아오는 일정만, 날짜 짝마다 1건")
         ] = None,
+        multi: Annotated[
+            bool, Query(description="다구간: 한 도시로 들어가 다른 도시에서 돌아오는 여정")
+        ] = False,
+        include: Annotated[
+            str | None, Query(description="다구간에서 들어가거나 나오는 도시로 꼭 넣을 공항")
+        ] = None,
+        soon: Annotated[
+            bool, Query(description="다구간에서 도시 짝마다 싼 날 대신 빠른 날을 남긴다")
+        ] = False,
     ) -> dict[str, Any]:
         """목적지 1곳 왕복을 목적지·출발일마다 최저 1건씩 돌려준다.
+
+        ``multi``면 목적지 1곳 대신 (들어가는 도시, 나오는 도시) 짝마다 돌려준다.
+        두 항공 구간은 같은 항공사이고, 도시 사이 이동 비용은 총액에 없다.
+        ``touch``가 없으면 짝마다 ``OPEN_JAW_PER_ROUTE``건만 싣는다.
 
         ``trips``는 목적지를 통틀어 출발일·복귀일 짝마다의 최저 총액이다(달력용).
         """
@@ -889,6 +906,13 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
             date_to = min(filter(None, (date_to, touch + reach)))
         origin_codes = _normalize_iata_list(origins, "origins")
         candidate_codes = _normalize_iata_list(candidates, "candidates")
+        include_code = _normalize_iata(include, "include") if include and multi else None
+        if include_code and include_code not in candidate_codes:
+            raise HTTPException(status_code=422, detail="include는 candidates 안에 있어야 합니다.")
+        if multi and len(candidate_codes) < 2:
+            raise HTTPException(status_code=422, detail="다구간은 목적지가 2곳 이상 필요합니다.")
+        if multi and max_nights < min_nights:
+            raise HTTPException(status_code=422, detail="max_nights가 min_nights보다 작습니다.")
         all_codes = tuple(dict.fromkeys(origin_codes + candidate_codes))
         try:
             with closing(_readonly_connection(app.state.db_path)) as conn:
@@ -931,9 +955,19 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
                 fares = itinerary.load_fares(conn, itinerary.JourneyQuery(
                     legs=tuple(legs.values()), _allow_ground_gaps=True
                 ))
-            found, pairs = itinerary.lowest_by_departure(
-                fares, path_queries, weekend_only=weekend, touch=touch
-            )
+            if multi:
+                found, pairs = itinerary.lowest_open_jaw(
+                    fares, origin_codes, candidate_codes, include=include_code,
+                    min_nights=min_nights, max_nights=max_nights,
+                    weekend_only=weekend, touch=touch, soon=soon,
+                    per_route=None if touch else OPEN_JAW_PER_ROUTE,
+                )
+            else:
+                found, pairs = itinerary.lowest_by_departure(
+                    fares, path_queries, weekend_only=weekend, touch=touch
+                )
+                found = {(visit,): lows for visit, lows in found.items()}
+                pairs = {days: (total, (visit,)) for days, (total, visit) in pairs.items()}
         except FileNotFoundError as exc:
             raise HTTPException(status_code=503, detail="가격 DB가 아직 없습니다.") from exc
         except itinerary.QueryError as exc:
@@ -947,7 +981,8 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
         return {
             "destinations": [
                 {
-                    "airport": _airport(airport_rows[visit], visit),
+                    "airport": _airport(airport_rows[visits[0]], visits[0]),
+                    "visits": list(visits),
                     "journeys": [
                         {
                             "depart_date": low.air_journey.depart_date.isoformat(),
@@ -959,16 +994,17 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
                             "total_amount": low.air_journey.total_amount,
                             "carrier": low.air_journey.carrier,
                             "route": list(low.path.points),
+                            "amounts": [fare.amount for fare in low.air_journey.fares],
                             "obs_ids": [fare.obs_id for fare in low.air_journey.fares],
                         }
                         for low in lows
                     ],
                 }
-                for visit, lows in found.items()
+                for visits, lows in found.items()
             ],
             "trips": [
-                [depart.isoformat(), back.isoformat(), total, visit]
-                for (depart, back), (total, visit) in sorted(pairs.items())
+                [depart.isoformat(), back.isoformat(), total, "-".join(visits)]
+                for (depart, back), (total, visits) in sorted(pairs.items())
             ],
             "carrier_names": CARRIER_NAMES,
             "latest_observed_at": max(observed) if observed else None,

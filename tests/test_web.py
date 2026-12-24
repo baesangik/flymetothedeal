@@ -13,7 +13,10 @@ import pytest
 from ftd import db
 from ftd.adapter import RawCapture
 from ftd.jinair_adapter import JinAirAdapter
-from ftd.web import AIRPORT_NAME_FALLBACK, CARRIER_NAMES, INDEX_HTML, _airport, create_app
+from ftd.trinity_adapter import TrinityAirwaysAdapter
+from ftd.web import (
+    AIRPORT_NAME_FALLBACK, CARRIER_NAMES, INDEX_HTML, OPEN_JAW_PER_ROUTE, _airport, create_app,
+)
 
 RAW = Path(__file__).parent / "fixtures" / "raw"
 OUT = RAW / "jinair_icnkix_rt_20260909.json"
@@ -132,7 +135,8 @@ def web_client(tmp_path):
 def test_index_is_simple_lowest_fare_search(web_client):
     text = web_client.get("/").text
     assert "최저가탐색" in text
-    for label in ("알빠노", "n박 n일", "당일치기", "주말", "구간선택", "빨리", "어디든지", "검색"):
+    for label in ("알빠노", "n박 n일", "당일치기", "주말", "구간선택", "빨리", "어디든지", "검색",
+                  "왕복", "다구간"):
         assert label in text
     assert "/api/lowest" in text
     for part in ("다음 최저가", "가는 날을 고르세요", "오는 날을 고르세요"):
@@ -205,6 +209,65 @@ def test_lowest_weekend_stays_within_friday_to_sunday(web_client):
 def test_lowest_rejects_unknown_airport(web_client):
     response = web_client.get("/api/lowest", params={"origins": "ICN", "candidates": "ZZZ"})
     assert response.status_code == 422
+
+
+def test_lowest_multi_needs_two_cities_and_one_airline_serving_both(web_client):
+    base = {"origins": "ICN", "multi": "true"}
+    one = web_client.get("/api/lowest", params={**base, "candidates": "KIX"})
+    assert one.status_code == 422 and "2곳" in one.json()["detail"]
+    other = web_client.get(
+        "/api/lowest", params={**base, "candidates": "KIX,FUK", "include": "NRT"})
+    assert other.status_code == 422
+
+
+def test_lowest_multi_joins_two_cities_on_one_airline(tmp_path):
+    """트리니티 실응답 CJJ-KIX, CJJ-FUK로 들어가는 도시와 나오는 도시가 다른 여정을 만든다."""
+    path = tmp_path / "multi.db"
+    conn = db.connect(path)
+    db.upsert_airports(conn, [
+        {"iata": "CJJ", "name": "청주", "country": "KR"},
+        {"iata": "KIX", "name": "오사카/간사이", "country": "JP"},
+        {"iata": "FUK", "name": "후쿠오카", "country": "JP"},
+    ])
+    adapter = TrinityAirwaysAdapter(profile_dir=None)
+    for name, city, start in (
+        ("trinity_cjjkix_rt_20260910.json", "KIX", "2026-09-10"),
+        ("trinity_cjjfuk_rt_20260913.json", "FUK", "2026-09-13"),
+    ):
+        capture = RawCapture(
+            carrier="TW", endpoint="calendar_rt", captured_at=f"{start}T01:00:00Z",
+            request_url="https://www.trinityairways.com/ajax/booking/getLowestFare",
+            request_method="POST",
+            request_body=(
+                "tripType=RT&bookingType=HI&currency=KRW&depAirport=CJJ&"
+                f"arrAirport={city}&baseDeptAirportCode=CJJ"
+            ),
+            req_origin="CJJ", req_destination=city, req_trip_type="RT", req_pos="KOR",
+            req_currency="KRW", req_date_from=start, req_date_to="2027-03-28",
+            parser_version=adapter.parser_version, http_status=200,
+            content_type="application/json", body=(RAW / name).read_bytes(),
+        )
+        capture_id = db.insert_raw_capture(conn, "saved-real-response", capture)
+        db.insert_price_obs(
+            conn, capture_id, capture.captured_at, adapter.parser_version,
+            adapter.parse(capture), parsed_at="2026-09-13T01:01:00Z",
+        )
+    conn.close()
+
+    data = _ASGIClient(create_app(path)).get("/api/lowest", params={
+        "origins": "CJJ", "candidates": "KIX,FUK", "multi": "true",
+        "min_nights": 1, "max_nights": 5,
+    }).json()
+    assert [d["visits"] for d in data["destinations"]] == [["FUK", "KIX"], ["KIX", "FUK"]]
+    for destination in data["destinations"]:
+        assert 0 < len(destination["journeys"]) <= OPEN_JAW_PER_ROUTE
+        for journey in destination["journeys"]:
+            assert journey["route"] == ["CJJ", *destination["visits"], "CJJ"]
+            assert journey["carrier"] == "TW"
+            assert sum(journey["amounts"]) == journey["total_amount"]
+            assert 1 <= journey["nights"] <= 5
+            assert all(journey["obs_ids"])
+    assert data["trips"]
 
 
 def test_classic_has_search_interface(web_client):
