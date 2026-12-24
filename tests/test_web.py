@@ -135,8 +135,9 @@ def test_index_is_simple_lowest_fare_search(web_client):
     for label in ("알빠노", "n박 n일", "당일치기", "주말", "구간선택", "빨리", "어디든지", "검색"):
         assert label in text
     assert "/api/lowest" in text
-    for part in ("다음 최저가", "추천 여정"):
+    for part in ("다음 최저가", "가는 날을 고르세요", "오는 날을 고르세요"):
         assert part in text
+    assert "추천 여정" not in text  # 기간은 사용자가 두 날을 눌러서만 정한다
 
 
 def test_lowest_gives_the_cheapest_round_trip_per_departure(web_client):
