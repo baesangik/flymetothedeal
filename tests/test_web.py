@@ -255,7 +255,7 @@ def test_lowest_multi_needs_two_cities_and_one_airline_serving_both(web_client):
     assert other.status_code == 422
 
 
-def test_lowest_multi_joins_two_cities_on_one_airline(tmp_path):
+def test_lowest_multi_joins_two_cities_on_one_airline(tmp_path, monkeypatch):
     """트리니티 실응답 CJJ-KIX, CJJ-FUK로 들어가는 도시와 나오는 도시가 다른 여정을 만든다."""
     path = tmp_path / "multi.db"
     conn = db.connect(path)
@@ -289,6 +289,8 @@ def test_lowest_multi_joins_two_cities_on_one_airline(tmp_path):
         )
     conn.close()
 
+    saved = (RAW / "fx_jpykrw_20261224.json").read_text(encoding="utf-8")
+    monkeypatch.setattr(web, "_fetch_text", lambda url: saved)
     data = _ASGIClient(create_app(path)).get("/api/lowest", params={
         "origins": "CJJ", "candidates": "KIX,FUK", "multi": "true",
         "min_nights": 1, "max_nights": 5,
@@ -302,7 +304,15 @@ def test_lowest_multi_joins_two_cities_on_one_airline(tmp_path):
             assert sum(journey["amounts"]) == journey["total_amount"]
             assert 1 <= journey["nights"] <= 5
             assert all(journey["obs_ids"])
-    assert data["trips"]
+            # 철도비는 항공 총액에 섞지 않고, 더한 예상가를 따로 준다.
+            assert journey["rail"]["kind"] == "신칸센"
+            assert journey["rail"]["amount"] == round(journey["rail"]["yen"] * 8.2416 / 100) * 100
+            assert journey["estimate_amount"] == (
+                journey["total_amount"] + journey["rail"]["amount"])
+    assert data["rate"] == {"krw_per_jpy": 8.2416, "day": "2026-12-24"}
+    assert data["no_rail"] == []
+    assert min(total for *_, total, _ in data["trips"]) == min(
+        j["estimate_amount"] for d in data["destinations"] for j in d["journeys"])
 
 
 def test_classic_has_search_interface(web_client):

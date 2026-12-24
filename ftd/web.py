@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import sqlite3
@@ -19,7 +20,7 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
 
-from ftd import db, itinerary
+from ftd import db, itinerary, rail
 
 INDEX_HTML = Path(__file__).with_name("fly.html")
 CLASSIC_HTML = Path(__file__).with_name("web.html")
@@ -52,6 +53,8 @@ HOLIDAY_ICS = {
 }
 HOLIDAY_TTL_S = 86400
 HOLIDAY_RETRY_S = 600
+RATE_TTL_S = 86400
+RATE_RETRY_S = 600
 # 일본 캘린더는 한국어판도 이름이 영어로 온다. 모르는 이름은 온 그대로 보여 준다.
 JP_HOLIDAY_NAMES = {
     "New Year's Day": "설날", "Coming of Age Day": "성인의 날", "National Foundation Day": "건국기념일",
@@ -400,6 +403,19 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
     )
     app.state.db_path = Path(db_path)
     app.state.holidays = {}  # 나라 → (다시 받을 시각, {날짜: 이름})
+    app.state.rate = (0.0, rail.fallback_rate())  # (다시 받을 시각, 엔 환율)
+
+    def current_rate() -> rail.Rate:
+        """엔 환율. 하루 한 번 받고, 실패하면 가진 값을 그대로 쓴다."""
+        now, (due, rate) = time.monotonic(), app.state.rate
+        if now < due:
+            return rate
+        try:
+            app.state.rate = (now + RATE_TTL_S, rail.parse_rate(_fetch_text(rail.RATE_URL)))
+        except (OSError, ValueError) as exc:
+            print(f"엔 환율을 받지 못했습니다: {exc!r}", file=sys.stderr)
+            app.state.rate = (now + RATE_RETRY_S, rate)
+        return app.state.rate[1]
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     async def index() -> str:
@@ -950,10 +966,13 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
         """목적지 1곳 왕복을 목적지·출발일마다 최저 1건씩 돌려준다.
 
         ``multi``면 목적지 1곳 대신 (들어가는 도시, 나오는 도시) 짝마다 돌려준다.
-        두 항공 구간은 같은 항공사이고, 도시 사이 이동 비용은 총액에 없다.
+        두 항공 구간은 같은 항공사다. ``total_amount``는 항공권만이고, 도시 사이 철도비는
+        ``rail``에, 둘을 더한 예상가는 ``estimate_amount``에 따로 싣는다. 철도로 이어지지
+        않는 도시 짝은 빼고, 어떤 도시와도 이어지지 않는 곳은 ``no_rail``로 알린다.
         ``touch``가 없으면 짝마다 ``OPEN_JAW_PER_ROUTE``건만 싣는다.
 
         ``trips``는 목적지를 통틀어 출발일·복귀일 짝마다의 최저 총액이다(달력용).
+        ``multi``면 철도비까지 더한 예상가다.
         """
         if touch:
             # 닿을 수 있는 날짜만 읽는다. 사용자가 정한 기간보다 넓히지는 않는다.
@@ -1011,12 +1030,16 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
                 fares = itinerary.load_fares(conn, itinerary.JourneyQuery(
                     legs=tuple(legs.values()), _allow_ground_gaps=True
                 ))
+            links, rate = {}, None
             if multi:
+                rate = await asyncio.to_thread(current_rate)
+                links = rail.links(candidate_codes, date.today())
                 found, pairs = itinerary.lowest_open_jaw(
                     fares, origin_codes, candidate_codes, include=include_code,
                     min_nights=min_nights, max_nights=max_nights,
                     weekend_only=weekend, touch=touch, soon=soon,
                     per_route=None if touch else OPEN_JAW_PER_ROUTE,
+                    ground={pair: link.won(rate.krw_per_jpy) for pair, link in links.items()},
                 )
             else:
                 found, pairs = itinerary.lowest_by_departure(
@@ -1033,7 +1056,19 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
                 status_code=503, detail=f"가격 DB를 읽을 수 없습니다: {exc}"
             ) from exc
 
+        def with_rail(visits: tuple[str, ...], total: int) -> dict[str, Any]:
+            if not multi:
+                return {}
+            link = links[visits]
+            won = link.won(rate.krw_per_jpy)
+            return {
+                "rail": {"amount": won, "yen": link.yen, "minutes": link.minutes,
+                         "kind": link.kind} if link.kind else None,
+                "estimate_amount": total + won,
+            }
+
         observed = [fare.observed_at for fare in fares if fare.observed_at]
+        linked = {code for pair in links for code in pair}
         return {
             "destinations": [
                 {
@@ -1048,6 +1083,7 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
                             ],
                             "nights": low.air_journey.duration_days,
                             "total_amount": low.air_journey.total_amount,
+                            **with_rail(visits, low.air_journey.total_amount),
                             "carrier": low.air_journey.carrier,
                             "route": list(low.path.points),
                             "amounts": [fare.amount for fare in low.air_journey.fares],
@@ -1062,6 +1098,8 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
                 [depart.isoformat(), back.isoformat(), total, "-".join(visits)]
                 for (depart, back), (total, visits) in sorted(pairs.items())
             ],
+            "no_rail": [c for c in candidate_codes if c not in linked] if multi else [],
+            "rate": {"krw_per_jpy": rate.krw_per_jpy, "day": rate.day} if rate else None,
             "carrier_names": CARRIER_NAMES,
             "latest_observed_at": max(observed) if observed else None,
         }

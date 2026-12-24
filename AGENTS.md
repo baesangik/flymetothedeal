@@ -51,6 +51,7 @@
 | `ftd/peach_adapter.py` | 피치항공 한국발 일본 왕복 달력. 노선마다 표본 검색으로 통화·세금·발권 수수료를 재고 고정표와 다르면 중단 |
 | `ftd/runner.py` | 수집 러너. 노선 조사(`route_offer` 기록·변화 비교·카나리아)와 순회, fetch → raw 커밋 → parse → rows 커밋, 재파싱, 카나리아 |
 | `ftd/itinerary.py` | 다구간 여정 조합. 순수함수 `search`(날짜 순서·같은 항공사 제약, 총액 오름차순)와 DB 로더 `load_fares` |
+| `ftd/rail.py` / `ftd/rail.toml` | 다구간의 도시 사이 철도비 추정. 손으로 관리하는 정가표(시행일별)와 엔 환율. 관측이 아니므로 DB에 넣지 않고 항공 총액과 섞지 않는다 |
 | `ftd/web.py` / `ftd/fly.html` / `ftd/web.html` | 저장된 가격과 여정 조합을 읽기 전용으로 조회하는 FastAPI. `/`는 단순 최저가탐색 화면(`fly.html`, fly.kyabe.me), `/classic`은 상세 조회 화면(`web.html`) |
 | `tests/` | 단위·계약 테스트 |
 | `tests/fixtures/raw/` | 실제 응답을 저장한 테스트 fixture |

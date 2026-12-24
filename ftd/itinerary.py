@@ -1049,6 +1049,7 @@ def lowest_open_jaw(
     fares, homes, cities, *, include: str | None = None, min_nights: int = 0,
     max_nights: int = 14, weekend_only: bool = False, touch: date | None = None,
     soon: bool = False, per_route: int | None = None,
+    ground: dict[tuple[str, str], int] | None = None,
 ) -> tuple[
     dict[tuple[str, str], list[DepartureLow]],
     dict[tuple[date, date], tuple[int, tuple[str, str]]],
@@ -1056,8 +1057,9 @@ def lowest_open_jaw(
     """한 도시로 들어가 다른 도시에서 돌아오는 여정을 도시 짝·출발일마다 줄인다.
 
     :func:`lowest_by_departure`의 두 도시판이고 순수함수다. 두 항공 구간은 같은
-    항공사로만 잇는다. 도시 사이는 레전드 동선처럼 비용을 모르는 가상 국내
-    이동이라 총액에 들어가지 않는다. ``fares``는 통화·판매국·기간이 이미 걸러진
+    항공사로만 잇는다. ``ground``는 도시 짝마다의 이동 비용이고, 주면 거기 없는
+    짝은 갈 수 없는 것으로 보고 뺀다. 이 비용은 추정이라 ``DepartureLow``의 항공
+    총액에는 넣지 않고 두 번째 값의 총액에만 더한다. ``fares``는 통화·판매국·기간이 이미 걸러진
     :func:`load_fares` 결과여야 한다.
 
     ``include``를 주면 그 도시로 들어가거나 그 도시에서 나오는 짝만 본다.
@@ -1067,7 +1069,8 @@ def lowest_open_jaw(
     homes, cities = set(homes), set(cities)
 
     def allowed(a: str, b: str) -> bool:
-        return a != b and (include is None or include in (a, b))
+        return a != b and (include is None or include in (a, b)) and (
+            ground is None or (a, b) in ground)
 
     # 항공사 -> 도시 -> 날짜 -> 최저 운임. 한국 쪽 공항은 두 구간이 서로 독립이라
     # 여기서 미리 가장 싼 곳 하나로 줄여도 최저 총액이 바뀌지 않는다.
@@ -1084,17 +1087,16 @@ def lowest_open_jaw(
         if current is None or _better(fare, current):
             slot[fare.travel_date] = fare
 
-    # include가 있으면 (그 도시로 입국)과 (그 도시에서 귀국)을 나눠 본다. 나눠 두면
-    # 각 쪽에서 싼 도시 둘만 봐도 서로 다른 도시로 된 최저 짝을 놓치지 않는다.
-    others = cities - {include}
-    sides = [(cities, cities)] if include is None else [({include}, others), (others, {include})]
+    # 도시 짝마다 이동 비용이 달라 날마다 싼 도시 하나로 줄일 수 없다. 대신 싼 순서로
+    # 훑다가 항공료만으로 이미 진 곳에서 멈춘다(이동 비용은 음수가 아니다).
+    ground_cost = (lambda a, b: 0) if ground is None else (lambda a, b: ground[a, b])
 
-    def two_cheapest(by_city, group):
-        by_day: dict[date, list[tuple[int, str]]] = {}
-        for city in group & by_city.keys():
-            for day, fare in by_city[city].items():
-                by_day.setdefault(day, []).append((fare.amount, city))
-        return {day: heapq.nsmallest(2, values) for day, values in by_day.items()}
+    def by_day(by_city):
+        days: dict[date, list[tuple[int, str]]] = {}
+        for city, slot in by_city.items():
+            for day, fare in slot.items():
+                days.setdefault(day, []).append((fare.amount, city))
+        return {day: sorted(values) for day, values in days.items()}
 
     pairs: dict[tuple[date, date], tuple[int, tuple[str, str]]] = {}
     best: dict[tuple[str, str], dict[tuple, tuple]] = {}
@@ -1111,17 +1113,22 @@ def lowest_open_jaw(
                 and (touch is None or touch in (day, d))
             ]
 
-        for arrive, leave in sides:
-            cheap_out, cheap_back = two_cheapest(out_by, arrive), two_cheapest(back_by, leave)
-            for day, firsts in cheap_out.items():
-                for d in returns[day]:
-                    for amount_a, a in firsts:
-                        for amount_b, b in cheap_back.get(d, ()):
-                            if a == b:
-                                continue
-                            value = (amount_a + amount_b, (a, b))
-                            if (day, d) not in pairs or value < pairs[day, d]:
-                                pairs[day, d] = value
+        cheap_back = by_day(back_by)
+        for day, firsts in by_day(out_by).items():
+            for d in returns[day]:
+                seconds, low = cheap_back[d], pairs.get((day, d))
+                for amount_a, a in firsts:
+                    if low and amount_a + seconds[0][0] > low[0]:
+                        break
+                    for amount_b, b in seconds:
+                        if low and amount_a + amount_b > low[0]:
+                            break
+                        if allowed(a, b):
+                            value = (amount_a + amount_b + ground_cost(a, b), (a, b))
+                            if low is None or value < low:
+                                low = value
+                if low:
+                    pairs[day, d] = low
 
         for b, slot in back_by.items():
             # 복귀일 선택은 들어간 도시와 무관하므로 출발일마다 한 번만 고른다.

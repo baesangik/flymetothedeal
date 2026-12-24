@@ -11,6 +11,7 @@
     --panel: rgba(255,255,255,.62);
     --sea: #f6f6f6; --grat: #ececec; --land: #e3e3e3; --hi: #c4c4c4; --limb: #e6e6e6;
     --p0: #1f66d0; --p1: #8fb6ee; --p2: #d3e2f8; --p3: #ededed; --on0: #fff; --on1: #000;
+    --rail: #8a6400; --rail-bg: #faf1d6;
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -18,6 +19,7 @@
       --panel: rgba(0,0,0,.55);
       --sea: #0a0a0a; --grat: #141414; --land: #1b1b1b; --hi: #3b3b3b; --limb: #1a1a1a;
       --p0: #5a9bff; --p1: #2a5fae; --p2: #1b3358; --p3: #222; --on0: #000; --on1: #fff;
+      --rail: #e3c46c; --rail-bg: #2b2410;
     }
   }
   * { box-sizing: border-box; border-radius: 0 !important; }
@@ -62,6 +64,13 @@
   .it { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; padding: 12px; }
   .it .p { text-align: right; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .it .s { grid-column: 1 / -1; }
+  /* 항공권 + 철도비 = 예상가. 철도비는 추정이라 색으로 구분하고 합계는 가늘게 쓴다. */
+  .it .sum { grid-column: 1 / -1; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center;
+    gap: 4px 8px; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .it .sum > * { white-space: nowrap; }
+  .rail { padding: 2px 8px; background: var(--rail-bg); color: var(--rail); font-size: 14px; }
+  .rail svg { width: 22px; height: 11px; margin-right: 6px; vertical-align: -1px; }
+  .it .est { grid-column: 1 / -1; text-align: right; font-size: 17px; font-weight: 300; font-variant-numeric: tabular-nums; }
   .al { width: 16px; height: 16px; margin-right: 5px; vertical-align: -3px; outline: 1px solid var(--line); outline-offset: -1px; }
   .more .it { border-top: 1px solid var(--line); }
   .fold { display: flex; justify-content: space-between; width: 100%; padding: 9px 12px; cursor: pointer;
@@ -161,6 +170,9 @@
   <symbol id="al-TW" viewBox="-2.3 2.1 33.3 33.3"><path fill="#fff" d="M-2.3 2.1H31v33.3H-2.3z"/><path fill="url(#tw1)" d="M15.0547 33.1659L28.6547 9.60449L22.0637 10.3684C19.2973 10.6884 17.1244 12.8922 16.8405 15.6639L15.0547 33.1659Z"/><path fill="url(#tw2)" d="M13.5961 33.1659L-0.00390625 9.60449L6.58708 10.3684C9.35354 10.6884 11.5265 12.8922 11.8103 15.6639L13.5961 33.1659Z"/><path fill="url(#tw3)" d="M16.0153 9.25257L26.7508 4.31836H1.9043L12.6347 9.25257C13.7082 9.74805 14.9418 9.74805 16.0101 9.25257H16.0153Z"/></symbol>
   <symbol id="al-ZE" viewBox="0 0 210 210"><path fill="#d11f26" d="M0 0h210v210H0z"/><path fill="#fff" transform="translate(-1010.6 -21.9) scale(9.17)" d="m131.034363,12.6c-0.2,0 -0.5,0 -0.7,-0.1c-6.3,-0.7 -7.9,-1.1 -8.3,-9.1c0,0 0,-0.4 -0.4,-0.4c-0.3,0 -0.4,0.4 -0.4,0.4c-0.4,8 -2,8.5 -8.3,9.1c-0.2,0 -0.6,0.1 -0.7,0.1c-0.2,0 -0.4,0.1 -0.4,0.2c0,0.2 0.2,0.2 0.4,0.3c6.9,0.9 8.5,1.4 9.1,11.4c0,0.2 0.1,0.4 0.4,0.4c0.2,0 0.3,-0.2 0.4,-0.4c0.6,-10 2.1,-10.6 9.1,-11.4c0.2,0 0.4,-0.1 0.4,-0.3c-0.2,-0.1 -0.4,-0.2 -0.6,-0.2l0,0z"/></symbol>
   <symbol id="al-MM" viewBox="0 0 800 800"><path fill="#ef8da5" d="M0 0h800v800H0z"/><circle fill="#e65080" cx="110.8" cy="432.2" r="256.8"/><circle fill="#e2c3a6" cx="878.7" cy="691.7" r="594"/><circle fill="#fff9f3" cx="60.6" cy="1147" r="674.6"/></symbol>
+  <!-- 철도 아이콘. 직접 그린 것으로 특정 회사 로고가 아니다. -->
+  <symbol id="rail-fast" viewBox="0 0 44 22"><path fill="currentColor" fill-rule="evenodd" d="M0 3h20c9 0 17 5 23 11 2 2 1 4-2 4H0zM3 7v4h4V7zM10 7v4h4V7zM17 7v4h4V7zM25 7.500v3.500h7c-2-1.600-4.400-2.800-7-3.500z"/><path fill="currentColor" d="M0 20h40v2H0z"/></symbol>
+  <symbol id="rail-local" viewBox="0 0 44 22"><path fill="currentColor" fill-rule="evenodd" d="M2 2h36q4 0 4 4v12H2zM6 6v5h6V6zM15 6v5h6V6zM24 6v5h6V6zM33 6v5h6V6z"/><path fill="currentColor" d="M0 20h44v2H0z"/></symbol>
 </svg>
 <svg id="globe" aria-hidden="true"></svg>
 <main>
@@ -170,7 +182,7 @@
       <button data-v="round" aria-pressed="true">왕복</button>
       <button data-v="multi">다구간</button>
     </div>
-    <div class="sub" id="trip-sub"><span class="label">한 도시로 들어가 다른 도시에서 돌아옵니다. 항공사는 하나, 도시 사이 이동비는 별도.</span></div>
+    <div class="sub" id="trip-sub"><span class="label">한 도시로 들어가 다른 도시에서 돌아옵니다. 항공사는 하나. 도시 사이는 철도로 어림하고, 공항에서 시내까지는 빠져 있습니다.</span></div>
     <div class="row" data-group="len">
       <button data-v="any" aria-pressed="true">알빠노</button>
       <button data-v="range">n박 n일</button>
@@ -296,8 +308,11 @@ $("#go").onclick = async () => {
     const j = await r.json();
     if (!r.ok) throw new Error(j.detail ? JSON.stringify(j.detail) : r.status);
     const rows = j.destinations.flatMap((d) => d.journeys);
-    if (!rows.length) { out.innerHTML = '<div class="panel msg">조건에 맞는 가격이 없습니다.</div>'; return; }
-    result = { all: rows, rows, soon, multi, params: p, trips: j.trips, carriers: j.carrier_names, at: j.latest_observed_at };
+    if (!rows.length) {
+      const cut = j.no_rail.length ? ` ${j.no_rail.map((c) => NAMES[c] || c).join(", ")}은(는) 다른 도시와 철도로 이어지지 않아 다구간에서 빠집니다.` : "";
+      out.innerHTML = `<div class="panel msg">조건에 맞는 가격이 없습니다.${cut}</div>`; return;
+    }
+    result = { all: rows, rows, soon, multi, noRail: j.no_rail, rate: j.rate, params: p, trips: j.trips, carriers: j.carrier_names, at: j.latest_observed_at };
     sortRows(rows);
     out.innerHTML = '<div class="panel" id="cal"></div><div id="cities" style="margin-top:12px"></div>';
     renderCalendar();
@@ -307,9 +322,14 @@ $("#go").onclick = async () => {
   } finally { $("#go").disabled = false; }
 };
 
+// 다구간은 철도비까지 더한 예상가로 비교한다.
+const cost = (x) => x.estimate_amount ?? x.total_amount;
+const wonEst = (n) => won(result.multi ? Math.round(n / 100) * 100 : n); // 어림값이라 100원 단위로만 보인다
+const hours = (m) => [m >= 60 && `${Math.floor(m / 60)}시간`, m % 60 && `${m % 60}분`].filter(Boolean).join(" ");
+
 function sortRows(rows) {
-  const byPrice = (a, b) => a.total_amount - b.total_amount || a.depart_date.localeCompare(b.depart_date);
-  const byDate = (a, b) => a.depart_date.localeCompare(b.depart_date) || a.total_amount - b.total_amount;
+  const byPrice = (a, b) => cost(a) - cost(b) || a.depart_date.localeCompare(b.depart_date);
+  const byDate = (a, b) => a.depart_date.localeCompare(b.depart_date) || cost(a) - cost(b);
   rows.sort(result.soon ? byDate : byPrice);
 }
 
@@ -328,8 +348,11 @@ function item(x, title) {
   const path = result.multi ? `${x.route[0]}→${x.route[1]}, ${x.route[2]}→${x.route[3]}` : x.route.join("→");
   const route = `<span class="s">${path}</span>`;
   const legs = result.multi ? `<span class="s">가는 편 ${won(x.amounts[0])} + 오는 편 ${won(x.amounts[1])}</span>` : "";
-  return `<div class="it"><span>${title ? `<b>${title}</b> ${route}` : when}</span><span class="p">${won(x.total_amount)}</span>
-    <span class="s">${title ? `${when} · ${info}` : `${info} · ${path}`}</span>${legs}${tie}</div>`;
+  const price = `<span class="p">${won(x.total_amount)}</span>`;
+  const sum = x.rail ? `<span class="sum">${price}<span>+</span><span class="rail"><svg role="img" aria-label="${x.rail.kind}"><use href="#rail-${x.rail.kind === "신칸센" ? "fast" : "local"}"/></svg>약 ${won(x.rail.amount)} / ${hours(x.rail.minutes)}</span></span>
+    <span class="est">= ${wonEst(x.estimate_amount)}</span>` : "";
+  return `<div class="it"><span${sum ? ' style="grid-column:1/-1"' : ""}>${title ? `<b>${title}</b> ${route}` : when}</span>${sum ? "" : price}
+    <span class="s">${title ? `${when} · ${info}` : `${info} · ${path}`}</span>${legs}${tie}${sum}</div>`;
 }
 
 // 다구간 제목은 "들어가는 도시 → 나오는 도시". 이름이 같으면(도쿄 두 공항) 공항까지 적는다.
@@ -337,6 +360,11 @@ function place(x) {
   const [a, b] = x.route.slice(1, -1), name = (c) => NAMES[c] || c;
   if (!b) return name(a);
   return name(a) === name(b) ? `${FULL[a]} → ${FULL[b]}` : `${name(a)} → ${name(b)}`;
+}
+
+function railNote() {
+  const cut = result.noRail.map((c) => NAMES[c] || c).join(", "), { krw_per_jpy: k, day } = result.rate;
+  return `순서와 달력은 철도비를 더한 예상가 기준. 철도비는 중심역 사이 정가(지정석, 평상시)를 100엔=${Math.round(k * 100)}원(${fmt(day)})으로 바꾼 어림값이고 공항에서 시내까지는 별도입니다.${cut ? ` 철도로 못 가는 ${cut} 제외.` : ""}`;
 }
 
 function renderCities(limit = 30) {
@@ -356,7 +384,7 @@ function renderCities(limit = 30) {
       const fold = document.createElement("button"), more = document.createElement("div");
       fold.className = "fold"; more.className = "more"; more.hidden = true;
       fold.setAttribute("aria-expanded", false);
-      fold.innerHTML = `<span>${result.soon ? "다음 일정" : "다음 최저가"} ${won(rest[0].total_amount)}${rest.length > 1 ? ` 외 ${(rest.length - 1).toLocaleString("ko-KR")}건` : ""}</span><i></i>`;
+      fold.innerHTML = `<span>${result.soon ? "다음 일정" : "다음 최저가"} ${wonEst(cost(rest[0]))}${rest.length > 1 ? ` 외 ${(rest.length - 1).toLocaleString("ko-KR")}건` : ""}</span><i></i>`;
       let shown = 0;
       const grow = () => {
         more.querySelector(".fold")?.remove();
@@ -384,7 +412,7 @@ function renderCities(limit = 30) {
     box.append(b);
   }
   const at = result.at ? new Date(result.at).toLocaleString("ko-KR", { timeZone: "Asia/Seoul", month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : "-";
-  box.insertAdjacentHTML("beforeend", `<div class="foot" style="border:0">${result.rows === result.all ? (result.multi ? `도시 조합마다 ${result.soon ? "빠른" : "싼"} 출발일 20개까지. 다른 날은 달력에서 고르세요. ` : "출발일마다 가장 싼 일정 1건. ") : ""}왕복 달력 가격의 합(추정).${result.multi ? " 도시 사이 이동비는 빠져 있고, 예매는 항공사 다구간 검색에서 확인하세요." : ""} 최근 수집 ${at}</div>`);
+  box.insertAdjacentHTML("beforeend", `<div class="foot" style="border:0">${result.rows === result.all ? (result.multi ? `도시 조합마다 ${result.soon ? "빠른" : "싼"} 출발일 20개까지. 다른 날은 달력에서 고르세요. ` : "출발일마다 가장 싼 일정 1건. ") : ""}왕복 달력 가격의 합(추정).${result.multi ? ` ${railNote()} 예매는 항공사 다구간 검색에서 확인하세요.` : ""} 최근 수집 ${at}</div>`);
 }
 
 // ── 일정 개요 ── 누른 일정 바로 아래에 지도와 달력을 편다. 한 번에 하나만.
@@ -584,7 +612,7 @@ function renderCalendar() {
       `<span data-p="${tone(i)}">${i === 0 ? `${m(0)}만원 미만` : i === n ? `${m(n - 1)}만원 이상` : `${m(i - 1)}~${m(i)}만원`}</span>`).join("")
       : `<span data-p="2">${won(shown.values().next().value)}</span>`;
     $("#cal-x").hidden = !depart;
-    $("#cal-t").textContent = back ? `${fmt(depart)} – ${fmt(back)} · ${won(shown.get(back))}`
+    $("#cal-t").textContent = back ? `${fmt(depart)} – ${fmt(back)} · ${wonEst(shown.get(back))}`
       : depart ? "오는 날을 고르세요" : "가는 날을 고르세요";
   }
 

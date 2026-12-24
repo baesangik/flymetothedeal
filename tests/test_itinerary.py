@@ -815,12 +815,17 @@ HOMES, CITIES = ("ICN", "CJJ", "PUS"), ("KIX", "FUK", "CTS")
     {"include": "FUK"},
     {"weekend_only": True, "max_nights": 2},
     {"touch": date(2027, 1, 15)},
+    # 도시 짝마다 다른 이동 비용. 없는 짝(KIX-CTS)은 갈 수 없는 곳이라 빠져야 한다.
+    {"ground": {("KIX", "FUK"): 126_300, ("FUK", "KIX"): 126_300,
+                ("FUK", "CTS"): 5_000, ("CTS", "FUK"): 5_000}},
+    {"ground": {("KIX", "CTS"): 0, ("CTS", "KIX"): 0, ("KIX", "FUK"): 90_000,
+                ("FUK", "KIX"): 90_000}, "include": "KIX"},
 ])
 def test_open_jaw_matches_brute_force(open_jaw_fares, options):
     given = {"min_nights": 1, "max_nights": 5, **options}
     found, pairs = itinerary.lowest_open_jaw(open_jaw_fares, HOMES, CITIES, **given)
 
-    touch, include = given.get("touch"), given.get("include")
+    touch, include, ground = given.get("touch"), given.get("include"), given.get("ground")
     backs: dict[tuple[str, date], list] = {}
     for fare in open_jaw_fares:
         if fare.origin in CITIES:
@@ -840,9 +845,12 @@ def test_open_jaw_matches_brute_force(open_jaw_fares, options):
                 visits = (out.destination, back.origin)
                 if visits[0] == visits[1] or (include and include not in visits):
                     continue
+                if ground is not None and visits not in ground:
+                    continue
                 total = out.amount + back.amount
                 key = (visits, day, back_day if touch else None)
                 by_route[key] = min(total, by_route.get(key, total))
+                total += ground[visits] if ground else 0   # 달력 총액에만 이동 비용이 든다
                 by_days[day, back_day] = min(total, by_days.get((day, back_day), total))
 
     assert by_route
