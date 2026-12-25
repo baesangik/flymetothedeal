@@ -887,6 +887,7 @@ def test_open_jaw_per_route_keeps_the_cheapest_or_earliest(open_jaw_fares):
 
 @pytest.mark.parametrize("options", [
     {}, {"min_nights": 0}, {"weekend_only": True}, {"touch": date(2027, 1, 15)},
+    {"outside": True}, {"outside": True, "touch": date(2027, 1, 15)},
 ])
 @pytest.mark.parametrize("ground", [
     {"FUK": (0, 0), "KIX": (20_000, 150), "CTS": (30_000, 770)},
@@ -915,6 +916,8 @@ def test_detours_match_brute_force(open_jaw_fares, ground, options):
                 minutes = sum(m for _, m in rides)
                 if minutes == 0:
                     direct[days] = min(total, direct.get(days, total))
+                elif given.get("outside") and 0 in (rides[0][1], rides[1][1]):
+                    continue
                 elif minutes <= n * itinerary.DETOUR_MINUTES_PER_NIGHT:
                     best[days] = min(total, best.get(days, total))
     wins = {days: (total, direct[days]) for days, total in best.items()
@@ -938,4 +941,6 @@ def test_detours_match_brute_force(open_jaw_fares, ground, options):
 
 def test_detour_cases_are_not_vacuous(open_jaw_fares):
     ground = {"FUK": (0, 0), "KIX": (20_000, 150), "CTS": (30_000, 770)}
-    assert itinerary.find_detours(open_jaw_fares, HOMES, ground, min_nights=1, max_nights=5)
+    for outside in (False, True):
+        assert itinerary.find_detours(
+            open_jaw_fares, HOMES, ground, min_nights=1, max_nights=5, outside=outside)

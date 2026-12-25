@@ -1118,6 +1118,9 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
         touch: Annotated[
             date | None, Query(description="이날 떠나거나 돌아오는 일정만, 날짜 짝마다 1건")
         ] = None,
+        outside: Annotated[
+            bool, Query(description="들어가는 곳과 나오는 곳이 모두 목적지 밖인 것만")
+        ] = False,
     ) -> dict[str, Any]:
         """목적지로 바로 가는 것보다, 다른 도시로 드나들며 철도를 타는 편이 싼 일정.
 
@@ -1198,7 +1201,7 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
             }
             rows += [row(city, codes, value) for value in itinerary.find_detours(
                 fares, homes, ground, min_nights=min_nights, max_nights=max_nights,
-                weekend_only=weekend, touch=touch)]
+                weekend_only=weekend, touch=touch, outside=outside)]
         return {"detours": rows, "rate": {"krw_per_jpy": rate.krw_per_jpy, "day": rate.day}}
 
     return app

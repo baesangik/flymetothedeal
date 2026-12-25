@@ -321,7 +321,7 @@ $("#go").onclick = async () => {
     renderCalendar();
     renderCities();
     // 목적지를 골랐을 때만, 다른 도시로 드나들고 기차를 타는 편이 싼 일정을 뒤이어 찾는다.
-    if (!multi && state.dest.size) { result.dest = dest; loadOther(); }
+    if (state.dest.size) { result.dest = dest; loadOther(); }
   } catch (e) {
     out.innerHTML = `<div class="panel msg">실패: ${String(e.message || e).replace(/</g, "&lt;")}</div>`;
   } finally { $("#go").disabled = false; }
@@ -353,6 +353,7 @@ async function loadOther(depart, back) {
   now.other?.remove(); now.other = null;
   const p = new URLSearchParams(now.params);
   p.delete("candidates"); p.set("destinations", now.dest.join(",")); p.set("via", JP.join(","));
+  if (now.multi) p.set("outside", true); // 한쪽이 목적지인 것은 다구간 목록에 이미 있다
   if (depart) p.set("touch", depart);
   let rows;
   try {

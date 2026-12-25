@@ -1204,6 +1204,7 @@ class Detour:
 def find_detours(
     fares, homes, ground: dict[str, tuple[int, int]], *, min_nights: int = 0,
     max_nights: int = 14, weekend_only: bool = False, touch: date | None = None,
+    outside: bool = False,
 ) -> list[Detour]:
     """목적지로 바로 가는 것보다 싼 우회를 예상가가 낮은 순으로 찾는다. 순수함수다.
 
@@ -1215,7 +1216,8 @@ def find_detours(
     ``touch``가 없으면 날짜가 자유로운 것으로 본다. 직행이 유난히 비싼 날의 우회는
     날짜만 옮겨도 지므로, 직행 총액의 중앙값보다 비싼 우회는 버리고 (들어가는 곳,
     나오는 곳)마다 가장 싼 1건만 남긴다. ``touch``가 있으면 그날 떠나거나 돌아오는 날짜
-    짝마다 1건씩 준다.
+    짝마다 1건씩 준다. ``outside``면 들어가는 곳과 나오는 곳이 모두 목적지 밖인
+    우회만 본다(한쪽이 목적지인 것은 :func:`lowest_open_jaw`가 이미 찾는다).
     """
     homes = set(homes)
     outs: dict[str, dict[date, dict[str, Fare]]] = {}
@@ -1235,7 +1237,8 @@ def find_detours(
         """(철도비를 더한 값, 철도 시간, 공항, 운임). 더 비싸면서 오래 걸리는 곳은 뺀다."""
         kept: list[tuple[int, int, str, Fare]] = []
         for row in sorted((fare.amount + ground[via][0], ground[via][1], via, fare)
-                          for via, fare in slot.items()):
+                          for via, fare in slot.items()
+                          if not (outside and ground[via][1] == 0)):
             if not kept or row[1] < kept[-1][1]:
                 kept.append(row)
         return kept
