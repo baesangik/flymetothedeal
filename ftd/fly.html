@@ -397,7 +397,7 @@ function item(x, title) {
   const price = `<span class="p">${won(x.total_amount)}</span>`;
   const sum = x.rail ? `<span class="sum">${price}<span>+</span><span class="rail"><svg role="img" aria-label="${x.rail.kind}"><use href="#rail-${x.rail.kind === "신칸센" ? "fast" : "local"}"/></svg>약 ${won(x.rail.amount)} / ${hours(x.rail.minutes)}</span></span>
     <span class="est">= ${wonAbout(x.estimate_amount)}</span>` : "";
-  const save = x.saving_amount ? `<span class="save">직행 ${won(x.direct_amount)}보다 약 ${wonAbout(x.saving_amount)} 쌈</span>` : "";
+  const save = x.saving_amount ? `<span class="save">같은 날 직행 ${won(x.direct_amount)}보다 약 ${wonAbout(x.saving_amount)} 쌈</span>` : "";
   return `<div class="it"><span${sum ? ' style="grid-column:1/-1"' : ""}>${title ? `<b>${title}</b> ${route}` : when}</span>${sum ? "" : price}
     <span class="s">${title ? `${when} · ${info}` : `${info} · ${path}`}</span>${legs}${tie}${sum}${save}</div>`;
 }
