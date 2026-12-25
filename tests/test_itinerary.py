@@ -883,3 +883,59 @@ def test_open_jaw_per_route_keeps_the_cheapest_or_earliest(open_jaw_fares):
         totals = sorted(low.air_journey.total_amount for low in lows)
         assert sorted(low.air_journey.total_amount for low in cheap[visits]) == totals[:3]
         assert early[visits] == lows[:3]
+
+
+@pytest.mark.parametrize("options", [
+    {}, {"min_nights": 0}, {"weekend_only": True}, {"touch": date(2027, 1, 15)},
+])
+@pytest.mark.parametrize("ground", [
+    {"FUK": (0, 0), "KIX": (20_000, 150), "CTS": (30_000, 770)},
+    {"CTS": (0, 0), "KIX": (15_000, 500), "FUK": (5_000, 770)},
+])
+def test_detours_match_brute_force(open_jaw_fares, ground, options):
+    given = {"min_nights": 1, "max_nights": 5, **options}
+    touch = given.get("touch")
+    backs: dict[tuple[str, date], list] = {}
+    for fare in open_jaw_fares:
+        if fare.origin in CITIES:
+            backs.setdefault((fare.carrier, fare.travel_date), []).append(fare)
+    direct, best = {}, {}
+    for out in open_jaw_fares:
+        if out.destination not in CITIES:
+            continue
+        for n in range(given["min_nights"], given["max_nights"] + 1):
+            days = (out.travel_date, out.travel_date + timedelta(days=n))
+            if given.get("weekend_only") and not itinerary.is_weekend_trip(*days):
+                continue
+            if touch and touch not in days:
+                continue
+            for back in backs.get((out.carrier, days[1]), ()):
+                rides = (ground[out.destination], ground[back.origin])
+                total = out.amount + back.amount + sum(cost for cost, _ in rides)
+                minutes = sum(m for _, m in rides)
+                if minutes == 0:
+                    direct[days] = min(total, direct.get(days, total))
+                elif minutes <= n * itinerary.DETOUR_MINUTES_PER_NIGHT:
+                    best[days] = min(total, best.get(days, total))
+    wins = {days: (total, direct[days]) for days, total in best.items()
+            if days in direct and direct[days] - total >= itinerary.MIN_DETOUR_SAVING}
+
+    found = itinerary.find_detours(open_jaw_fares, HOMES, ground, **given)
+    got = {v.air_journey.dates: (v.estimate, v.direct.total_amount) for v in found}
+    assert [v.saving for v in found] == sorted((v.saving for v in found), reverse=True)
+    if touch:
+        assert got == wins
+        return
+    # 날짜가 자유로우면 평소 직행보다 싼 것만, 드나드는 곳마다 가장 많이 아끼는 1건.
+    typical = sorted(direct.values())[len(direct) // 2]
+    kept = {days: pair for days, pair in wins.items() if pair[0] <= typical}
+    assert got.items() <= kept.items() and bool(got) == bool(kept)
+    if kept:
+        assert found[0].saving == max(b - a for a, b in kept.values())
+    routes = [(v.air_journey.fares[0].destination, v.air_journey.fares[1].origin) for v in found]
+    assert len(routes) == len(set(routes))
+
+
+def test_detour_cases_are_not_vacuous(open_jaw_fares):
+    ground = {"FUK": (0, 0), "KIX": (20_000, 150), "CTS": (30_000, 770)}
+    assert itinerary.find_detours(open_jaw_fares, HOMES, ground, min_nights=1, max_nights=5)

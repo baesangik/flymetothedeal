@@ -72,6 +72,8 @@
   .rail svg { width: 22px; height: 11px; margin-right: 6px; vertical-align: -1px; }
   .it .est { grid-column: 1 / -1; text-align: right; font-size: 17px; font-weight: 300; font-variant-numeric: tabular-nums; }
   .al { width: 16px; height: 16px; margin-right: 5px; vertical-align: -3px; outline: 1px solid var(--line); outline-offset: -1px; }
+  .odd { padding: 9px 12px; border-bottom: 1px solid var(--line); font-size: 13px; font-weight: 700; }
+  .save { grid-column: 1 / -1; text-align: right; color: var(--rail); font-size: 13px; }
   .more .it { border-top: 1px solid var(--line); }
   .fold { display: flex; justify-content: space-between; width: 100%; padding: 9px 12px; cursor: pointer;
     border-top: 1px solid var(--line); color: var(--mute); font-size: 13px; text-align: left; }
@@ -312,11 +314,14 @@ $("#go").onclick = async () => {
     if (!rows.length) {
       out.innerHTML = '<div class="panel msg">조건에 맞는 가격이 없습니다.</div>'; return;
     }
+    tapped.length = 0;
     result = { all: rows, rows, soon, multi, noRail: j.no_rail, rate: j.rate, params: p, trips: j.trips, carriers: j.carrier_names, at: j.latest_observed_at };
     sortRows(rows);
-    out.innerHTML = '<div class="panel" id="cal"></div><div id="cities" style="margin-top:12px"></div>';
+    out.innerHTML = '<div class="panel" id="cal"></div><div id="odd" style="margin-top:12px"></div><div id="cities" style="margin-top:12px"></div>';
     renderCalendar();
     renderCities();
+    // 목적지를 골랐을 때만, 다른 도시로 드나들고 기차를 타는 편이 싼 일정을 뒤이어 찾는다.
+    if (!multi && state.dest.size) { result.dest = dest; loadOdd(); }
   } catch (e) {
     out.innerHTML = `<div class="panel msg">실패: ${String(e.message || e).replace(/</g, "&lt;")}</div>`;
   } finally { $("#go").disabled = false; }
@@ -324,7 +329,8 @@ $("#go").onclick = async () => {
 
 // 다구간은 철도비까지 더한 예상가로 비교한다.
 const cost = (x) => x.estimate_amount ?? x.total_amount;
-const wonEst = (n) => won(result.multi ? Math.round(n / 100) * 100 : n); // 어림값이라 100원 단위로만 보인다
+const wonAbout = (n) => won(Math.round(n / 100) * 100); // 어림값이라 100원 단위로만 보인다
+const wonEst = (n) => (result.multi ? wonAbout : won)(n);
 const hours = (m) => [m >= 60 && `${Math.floor(m / 60)}시간`, m % 60 && `${m % 60}분`].filter(Boolean).join(" ");
 
 function sortRows(rows) {
@@ -340,19 +346,51 @@ function airline(code) {
   return `<span style="white-space:nowrap">${icon}${result.carriers[code] || code}</span>`;
 }
 
+// ── 괴상한 추천 ── 곁다리라서 못 받으면 조용히 빠진다.
+async function loadOdd(depart, back) {
+  const now = result, id = now.oddId = (now.oddId || 0) + 1, box = $("#odd");
+  if (!now.dest) return;
+  box.innerHTML = "";
+  const p = new URLSearchParams(now.params);
+  p.delete("candidates"); p.set("destinations", now.dest.join(",")); p.set("via", JP.join(","));
+  if (depart) p.set("touch", depart);
+  let rows;
+  try {
+    const r = await fetch("/api/detours?" + p);
+    if (!r.ok) return;
+    rows = (await r.json()).detours;
+  } catch { return; }
+  if (now !== result || id !== now.oddId) return;
+  if (depart) rows = rows.filter((x) => x.depart_date === depart && (!back || x.last_date === back));
+  rows.sort((a, b) => b.saving_amount - a.saving_amount);
+  if (!rows.length) return;
+  const [first, ...rest] = rows, el = section(tap(first, oddTitle(first)), rest, (x) => tap(x, oddTitle(x)),
+    `다른 괴상한 길 ${rest.length}건`);
+  el.insertAdjacentHTML("afterbegin", '<div class="odd">괴상한 추천</div>');
+  el.insertAdjacentHTML("beforeend", '<div class="foot">날짜가 같은 직행 왕복보다 싼 우회입니다. 철도비는 중심역 사이 정가로 어림했고, 공항에서 시내까지는 빠져 있습니다.</div>');
+  box.append(el);
+}
+
+// "나고야 왕복으로 도쿄" / "오사카로 들어가 도쿄에서 귀국"
+function oddTitle(x) {
+  const name = (c) => NAMES[c] || c, a = name(x.route[1]), b = name(x.route.at(-2)), t = name(x.target);
+  return a === b ? `${a} 왕복으로 ${t}` : x.route.length > 4 ? `${a} → ${t} → ${b}` : `${a} → ${b}`;
+}
+
 function item(x, title) {
   const when = `${fmt(x.depart_date)} – ${fmt(x.last_date)}`;
   const info = `${nights(x.nights)} · ${airline(x.carrier)}`;
   const same = x.same_price_returns;
   const tie = same.length ? `<span class="s">복귀 ${same.slice(0, 3).map(fmt).join(", ")}${same.length > 3 ? ` 외 ${same.length - 3}일` : ""}도 같은 가격</span>` : "";
-  const path = x.route.length > 3 ? `${x.route[0]}→${x.route[1]}, ${x.route[2]}→${x.route[3]}` : x.route.join("→");
+  const path = x.route.length > 3 ? `${x.route[0]}→${x.route[1]}, ${x.route.at(-2)}→${x.route.at(-1)}` : x.route.join("→");
   const route = `<span class="s">${path}</span>`;
-  const legs = result.multi ? `<span class="s">가는 편 ${won(x.amounts[0])} + 오는 편 ${won(x.amounts[1])}</span>` : "";
+  const legs = x.rail || result.multi ? `<span class="s">가는 편 ${won(x.amounts[0])} + 오는 편 ${won(x.amounts[1])}</span>` : "";
   const price = `<span class="p">${won(x.total_amount)}</span>`;
   const sum = x.rail ? `<span class="sum">${price}<span>+</span><span class="rail"><svg role="img" aria-label="${x.rail.kind}"><use href="#rail-${x.rail.kind === "신칸센" ? "fast" : "local"}"/></svg>약 ${won(x.rail.amount)} / ${hours(x.rail.minutes)}</span></span>
-    <span class="est">= ${wonEst(x.estimate_amount)}</span>` : "";
+    <span class="est">= ${wonAbout(x.estimate_amount)}</span>` : "";
+  const save = x.saving_amount ? `<span class="save">직행 ${won(x.direct_amount)}보다 약 ${wonAbout(x.saving_amount)} 쌈</span>` : "";
   return `<div class="it"><span${sum ? ' style="grid-column:1/-1"' : ""}>${title ? `<b>${title}</b> ${route}` : when}</span>${sum ? "" : price}
-    <span class="s">${title ? `${when} · ${info}` : `${info} · ${path}`}</span>${legs}${tie}${sum}</div>`;
+    <span class="s">${title ? `${when} · ${info}` : `${info} · ${path}`}</span>${legs}${tie}${sum}${save}</div>`;
 }
 
 // 다구간 제목은 "들어가는 도시 → 나오는 도시". 같은 도시면(도쿄 두 공항) 그냥 그 도시다. 공항은 코드로만 보인다.
@@ -366,6 +404,35 @@ function railNote() {
   return `순서와 달력은 철도비를 더한 예상가 기준. 철도비는 중심역 사이 정가(지정석, 평상시)를 100엔=${Math.round(k * 100)}원(${fmt(day)})으로 바꾼 어림값이고 공항에서 시내까지는 별도입니다.${cut ? ` 철도로 못 가는 ${cut}은(는) 왕복만.` : ""}`;
 }
 
+// 첫 일정만 보이고 나머지는 접어 두는 묶음.
+function section(head, rest, draw, label) {
+  const el = document.createElement("section");
+  el.className = "panel";
+  el.innerHTML = head;
+  if (!rest.length) return el;
+  const fold = document.createElement("button"), more = document.createElement("div");
+  fold.className = "fold"; more.className = "more"; more.hidden = true;
+  fold.setAttribute("aria-expanded", false);
+  fold.innerHTML = `<span>${label}</span><i></i>`;
+  let shown = 0;
+  const grow = () => {
+    more.querySelector(".fold")?.remove();
+    more.insertAdjacentHTML("beforeend", rest.slice(shown, shown += PAGE).map(draw).join(""));
+    if (shown < rest.length) {
+      const b = document.createElement("button");
+      b.className = "fold"; b.textContent = `${(rest.length - shown).toLocaleString("ko-KR")}건 더 보기`;
+      b.onclick = grow; more.append(b);
+    }
+  };
+  fold.onclick = () => {
+    if (!shown) grow();
+    more.hidden = !more.hidden;
+    fold.setAttribute("aria-expanded", !more.hidden);
+  };
+  el.append(fold, more);
+  return el;
+}
+
 function renderCities(limit = 30) {
   const box = $("#cities"); box.innerHTML = "";
   // 이미 정렬된 목록을 훑으므로 도시 순서도 각 도시의 첫 일정 순서(기본 최저가순)가 된다.
@@ -376,32 +443,8 @@ function renderCities(limit = 30) {
     cities.get(name).push(x);
   }
   for (const [name, [first, ...rest]] of [...cities].slice(0, limit)) {
-    const el = document.createElement("section");
-    el.className = "panel";
-    el.innerHTML = tap(first, name);
-    if (rest.length) {
-      const fold = document.createElement("button"), more = document.createElement("div");
-      fold.className = "fold"; more.className = "more"; more.hidden = true;
-      fold.setAttribute("aria-expanded", false);
-      fold.innerHTML = `<span>${result.soon ? "다음 일정" : "다음 최저가"} ${(rest[0].rail ? wonEst : won)(cost(rest[0]))}${rest.length > 1 ? ` 외 ${(rest.length - 1).toLocaleString("ko-KR")}건` : ""}</span><i></i>`;
-      let shown = 0;
-      const grow = () => {
-        more.querySelector(".fold")?.remove();
-        more.insertAdjacentHTML("beforeend", rest.slice(shown, shown += PAGE).map((x) => tap(x)).join(""));
-        if (shown < rest.length) {
-          const b = document.createElement("button");
-          b.className = "fold"; b.textContent = `${(rest.length - shown).toLocaleString("ko-KR")}건 더 보기`;
-          b.onclick = grow; more.append(b);
-        }
-      };
-      fold.onclick = () => {
-        if (!shown) grow();
-        more.hidden = !more.hidden;
-        fold.setAttribute("aria-expanded", !more.hidden);
-      };
-      el.append(fold, more);
-    }
-    box.append(el);
+    const label = rest.length && `${result.soon ? "다음 일정" : "다음 최저가"} ${(rest[0].rail ? wonEst : won)(cost(rest[0]))}${rest.length > 1 ? ` 외 ${(rest.length - 1).toLocaleString("ko-KR")}건` : ""}`;
+    box.append(section(tap(first, name), rest, (x) => tap(x), label));
   }
   if (cities.size > limit) {
     const b = document.createElement("button");
@@ -415,7 +458,8 @@ function renderCities(limit = 30) {
 }
 
 // ── 일정 개요 ── 누른 일정 바로 아래에 지도와 달력을 편다. 한 번에 하나만.
-const tap = (x, title) => `<div class="tap" role="button" tabindex="0" aria-expanded="false" data-x="${result.rows.indexOf(x)}">${item(x, title)}</div>`;
+const tapped = [];
+const tap = (x, title) => `<div class="tap" role="button" tabindex="0" aria-expanded="false" data-x="${tapped.push(x) - 1}">${item(x, title)}</div>`;
 
 // 지도에 찍을 공항 위치 [경도, 위도]. 화면 표시용이고, 여기 없는 공항이 끼면 지도 없이 달력만 보인다.
 const AT = {
@@ -450,14 +494,16 @@ function tripMap(x) {
   const names = r.map((c) => NAMES[c] || c);
   const dots = r.map((c, i) => {
     if (r.indexOf(c) !== i) return "";
-    const [a, b] = P[i], left = a < W / 2 - 1;
+    const [a, b] = P[i];
+    // 바로 오른쪽에 다른 도시가 붙어 있으면 이름이 겹치므로 왼쪽에 쓴다.
+    const left = a < W / 2 - 1 || P.some(([c, d]) => c > a + 1 && c - a < 60 && Math.abs(d - b) < 14);
     return `<circle cx="${a}" cy="${b}" r="4" fill="var(--bg)" stroke="var(--fg)" stroke-width="2"/>
       <text x="${a + (left ? -9 : 9)}" y="${b + 4}" text-anchor="${left ? "end" : "start"}">${names.indexOf(names[i]) === i ? names[i] : ""}</text>`;
   }).join("");
   // 그려지는 순서대로: 가는 편 → (다구간) 일본 안 이동은 직선 → 오는 편
   return `<div class="map"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${names.join(" → ")}">
     <path d="${land(LAND)}" fill="var(--land)"/><path d="${land(HI)}" fill="var(--hi)"/>
-    ${leg(arc(P[0], P[1], .32), "var(--p0)")}${n > 2 ? leg(`M${P[1]}L${P[2]}`, "var(--rail, var(--mute))") : ""}${leg(arc(P[n - 1], P[n], .16), "var(--fg)")}
+    ${leg(arc(P[0], P[1], .32), "var(--p0)")}${P.slice(1, -2).map((p, i) => leg(`M${p}L${P[i + 2]}`, "var(--rail, var(--mute))")).join("")}${leg(arc(P[n - 1], P[n], .16), "var(--fg)")}
     ${dots}</svg></div>`;
 }
 
@@ -506,7 +552,7 @@ function toggleTrip(el) {
   const open = el.getAttribute("aria-expanded") === "true";
   document.querySelectorAll(".ov").forEach((o) => { o.previousElementSibling.setAttribute("aria-expanded", false); o.remove(); });
   if (open) return;
-  const x = result.rows[el.dataset.x], ov = document.createElement("div");
+  const x = tapped[el.dataset.x], ov = document.createElement("div");
   ov.className = "ov"; ov.innerHTML = tripMap(x) + tripDays(x);
   el.after(ov); el.setAttribute("aria-expanded", true);
   const map = ov.querySelector(".map");
@@ -617,6 +663,7 @@ function renderCalendar() {
   async function select(a, b) {
     const same = a === depart, id = ++request;
     depart = a; back = b; paint();
+    loadOdd(a, b);
     if (!a) { result.rows = result.all; renderCities(); return; }
     if (!same || !result.touch) {
       result.touch = null;

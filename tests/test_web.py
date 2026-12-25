@@ -174,6 +174,7 @@ def test_index_is_simple_lowest_fare_search(web_client):
                   "왕복", "다구간"):
         assert label in text
     assert "/api/lowest" in text
+    assert "/api/detours" in text and "괴상한 추천" in text
     for part in ("다음 최저가", "가는 날을 고르세요", "오는 날을 고르세요"):
         assert part in text
     assert "추천 여정" not in text  # 기간은 사용자가 두 날을 눌러서만 정한다
@@ -255,8 +256,9 @@ def test_lowest_multi_needs_two_cities_and_one_airline_serving_both(web_client):
     assert other.status_code == 422
 
 
-def test_lowest_multi_joins_two_cities_on_one_airline(tmp_path, monkeypatch):
-    """트리니티 실응답 CJJ-KIX, CJJ-FUK로 들어가는 도시와 나오는 도시가 다른 여정을 만든다."""
+@pytest.fixture
+def two_city_client(tmp_path, monkeypatch):
+    """트리니티 실응답 CJJ-KIX, CJJ-FUK와 저장한 환율을 넣은 앱."""
     path = tmp_path / "multi.db"
     conn = db.connect(path)
     db.upsert_airports(conn, [
@@ -291,7 +293,41 @@ def test_lowest_multi_joins_two_cities_on_one_airline(tmp_path, monkeypatch):
 
     saved = (RAW / "fx_jpykrw_20261224.json").read_text(encoding="utf-8")
     monkeypatch.setattr(web, "_fetch_text", lambda url: saved)
-    data = _ASGIClient(create_app(path)).get("/api/lowest", params={
+    return _ASGIClient(create_app(path))
+
+
+def test_detours_beat_the_direct_round_trip_of_the_same_days(two_city_client):
+    asked = {"origins": "CJJ", "destinations": "KIX", "via": "KIX,FUK",
+             "min_nights": 1, "max_nights": 5}
+    rows = two_city_client.get("/api/detours", params=asked).json()["detours"]
+    assert rows
+    direct = {}
+    for day in {row["depart_date"] for row in rows}:
+        trips = two_city_client.get("/api/lowest", params={
+            "origins": "CJJ", "candidates": "KIX", "min_nights": 1, "max_nights": 5,
+            "touch": day}).json()["trips"]
+        direct |= {(a, b): total for a, b, total, _ in trips}
+    for row in rows:
+        assert row["target"] == "KIX" and "FUK" in row["route"]
+        assert row["route"] in (["CJJ", "FUK", "KIX", "FUK", "CJJ"],
+                                ["CJJ", "KIX", "FUK", "CJJ"], ["CJJ", "FUK", "KIX", "CJJ"])
+        rides = 2 if len(row["route"]) == 5 else 1
+        assert row["rail"]["yen"] == 16_020 * rides
+        assert row["rail"]["minutes"] == 150 * rides
+        assert sum(row["amounts"]) == row["total_amount"]
+        assert row["estimate_amount"] == row["total_amount"] + row["rail"]["amount"]
+        assert row["direct_amount"] == direct[row["depart_date"], row["last_date"]]
+        assert row["saving_amount"] == row["direct_amount"] - row["estimate_amount"]
+        assert row["saving_amount"] >= 10_000
+        assert all(row["obs_ids"]) and all(row["direct_obs_ids"])
+    # 철도로 못 가는 목적지에는 우회가 없다.
+    assert two_city_client.get(
+        "/api/detours", params=asked | {"destinations": "OKA"}).json()["detours"] == []
+
+
+def test_lowest_multi_joins_two_cities_on_one_airline(two_city_client):
+    """들어가는 도시와 나오는 도시가 다른 여정을 만든다."""
+    data = two_city_client.get("/api/lowest", params={
         "origins": "CJJ", "candidates": "KIX,FUK", "multi": "true",
         "min_nights": 1, "max_nights": 5,
     }).json()

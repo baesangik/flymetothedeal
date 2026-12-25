@@ -1105,6 +1105,102 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
             "latest_observed_at": max(observed) if observed else None,
         }
 
+    @app.get("/api/detours")
+    def detours(
+        origins: Annotated[str, Query(description="쉼표로 구분한 출발·복귀 공항")],
+        destinations: Annotated[str, Query(description="쉼표로 구분한 원래 목적지 공항")],
+        via: Annotated[str, Query(description="쉼표로 구분한, 대신 드나들어도 되는 공항")],
+        date_from: Annotated[date | None, Query(description="항공편 출발일 시작")] = None,
+        date_to: Annotated[date | None, Query(description="항공편 출발일 끝")] = None,
+        min_nights: Annotated[int, Query(ge=0, le=365)] = 0,
+        max_nights: Annotated[int, Query(ge=0, le=365)] = 14,
+        weekend: Annotated[bool, Query(description="금·토·일 안의 일정만")] = False,
+        touch: Annotated[
+            date | None, Query(description="이날 떠나거나 돌아오는 일정만, 날짜 짝마다 1건")
+        ] = None,
+    ) -> dict[str, Any]:
+        """목적지로 바로 가는 것보다, 다른 도시로 드나들며 철도를 타는 편이 싼 일정.
+
+        목적지 도시마다 절약액이 큰 순이다. ``saving_amount``는 날짜가 같은 직행 왕복
+        최저가에서 철도비까지 더한 예상가를 뺀 값이다. 철도가 없는 목적지는 빠진다.
+        """
+        if touch:
+            reach = timedelta(days=max_nights)
+            date_from = max(filter(None, (date_from, touch - reach)))
+            date_to = min(filter(None, (date_to, touch + reach)))
+        homes = _normalize_iata_list(origins, "origins")
+        targets: dict[str, list[str]] = {}
+        for code in _normalize_iata_list(destinations, "destinations"):
+            if rail.city(code):
+                targets.setdefault(rail.city(code), []).append(code)
+        rate = current_rate()
+        if not targets:
+            return {"detours": [], "rate": {"krw_per_jpy": rate.krw_per_jpy, "day": rate.day}}
+        stops = [code for code in dict.fromkeys(
+            [c for codes in targets.values() for c in codes] + _normalize_iata_list(via, "via")
+        ) if rail.city(code)]
+        links = rail.links(stops, date.today())
+        try:
+            legs = tuple(
+                itinerary.LegQuery(*pair, date_from=date_from, date_to=date_to)
+                for home in homes for stop in stops for pair in ((home, stop), (stop, home))
+            )
+            with closing(_readonly_connection(app.state.db_path)) as conn:
+                fares = itinerary.load_fares(
+                    conn, itinerary.JourneyQuery(legs=legs, _allow_ground_gaps=True))
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=503, detail="가격 DB가 아직 없습니다.") from exc
+        except itinerary.QueryError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except sqlite3.Error as exc:
+            raise HTTPException(
+                status_code=503, detail=f"가격 DB를 읽을 수 없습니다: {exc}"
+            ) from exc
+
+        def row(city: str, codes: list[str], value: itinerary.Detour) -> dict[str, Any]:
+            journey = value.air_journey
+            out, back = journey.fares
+            a, b = out.destination, back.origin
+            inside = city in (rail.city(a), rail.city(b))
+            rides = [links[stop, codes[0]] for stop in (a, b) if rail.city(stop) != city]
+            return {
+                "target": codes[0],
+                "depart_date": journey.depart_date.isoformat(),
+                "last_date": journey.last_date.isoformat(),
+                "same_price_returns": [],
+                "nights": journey.duration_days,
+                "total_amount": journey.total_amount,
+                "rail": {
+                    "amount": value.ground_amount,
+                    "yen": sum(link.yen for link in rides),
+                    "minutes": value.ground_minutes,
+                    "kind": max(rides, key=lambda link: link.yen).kind,
+                },
+                "estimate_amount": value.estimate,
+                "direct_amount": value.direct.total_amount,
+                "direct_carrier": value.direct.carrier,
+                "saving_amount": value.saving,
+                "carrier": journey.carrier,
+                # 드나드는 곳이 모두 목적지 밖이면 그 사이에 목적지를 끼운다.
+                "route": [out.origin, a, *([] if inside else [codes[0]]), b, back.destination],
+                "amounts": [fare.amount for fare in journey.fares],
+                "obs_ids": [fare.obs_id for fare in journey.fares],
+                "direct_obs_ids": [fare.obs_id for fare in value.direct.fares],
+            }
+
+        rows = []
+        for city, codes in targets.items():
+            # 고르지 않은 같은 도시 공항도 목적지로 친다(직행을 놓치면 절약액이 부푼다).
+            ground = {
+                stop: (0, 0) if rail.city(stop) == city else (
+                    links[stop, codes[0]].won(rate.krw_per_jpy), links[stop, codes[0]].minutes)
+                for stop in stops
+            }
+            rows += [row(city, codes, value) for value in itinerary.find_detours(
+                fares, homes, ground, min_nights=min_nights, max_nights=max_nights,
+                weekend_only=weekend, touch=touch)]
+        return {"detours": rows, "rate": {"krw_per_jpy": rate.krw_per_jpy, "day": rate.day}}
+
     return app
 
 

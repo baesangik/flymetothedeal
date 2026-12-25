@@ -1177,6 +1177,117 @@ def lowest_open_jaw(
     return result, pairs
 
 
+#: 우회가 이만큼은 싸야 알린다. 공항에서 시내까지 드는 돈을 빼고 견주기 때문이다.
+MIN_DETOUR_SAVING = 10_000
+#: 우회에서 1박마다 참고 탈 수 있는 철도 시간(분). 당일치기 우회는 저절로 빠진다.
+DETOUR_MINUTES_PER_NIGHT = 240
+
+
+@dataclass(frozen=True)
+class Detour:
+    """다른 도시로 드나들고 목적지까지는 철도로 가는 편이 더 싼 일정 1건."""
+
+    air_journey: Journey
+    ground_amount: int
+    ground_minutes: int
+    direct: Journey          # 같은 날짜에 목적지로 바로 오가는 최저 왕복
+
+    @property
+    def estimate(self) -> int:
+        return self.air_journey.total_amount + self.ground_amount
+
+    @property
+    def saving(self) -> int:
+        return self.direct.total_amount - self.estimate
+
+
+def find_detours(
+    fares, homes, ground: dict[str, tuple[int, int]], *, min_nights: int = 0,
+    max_nights: int = 14, weekend_only: bool = False, touch: date | None = None,
+) -> list[Detour]:
+    """목적지로 바로 가는 것보다 싼 우회를 절약액이 큰 순으로 찾는다. 순수함수다.
+
+    ``ground``는 드나들 공항마다 목적지까지의 편도 (비용, 분)이고, 목적지 자신의
+    공항은 ``(0, 0)``이다. 들어가는 곳과 나오는 곳은 달라도 되지만 두 항공 구간은
+    같은 항공사다. 가는 날과 오는 날이 똑같은 직행 왕복과만 견주므로, 그 날짜에
+    직행 가격이 없으면 우회도 내지 않는다.
+
+    ``touch``가 없으면 날짜가 자유로운 것으로 본다. 직행이 유난히 비싼 날의 우회는
+    날짜만 옮겨도 지므로, 직행 총액의 중앙값보다 비싼 우회는 버리고 (들어가는 곳,
+    나오는 곳)마다 1건만 남긴다. ``touch``가 있으면 그날 떠나거나 돌아오는 날짜
+    짝마다 1건씩 준다.
+    """
+    homes = set(homes)
+    outs: dict[str, dict[date, dict[str, Fare]]] = {}
+    backs: dict[str, dict[date, dict[str, Fare]]] = {}
+    for fare in fares:
+        if fare.origin in homes and fare.destination in ground:
+            side, via = outs, fare.destination
+        elif fare.origin in ground and fare.destination in homes:
+            side, via = backs, fare.origin
+        else:
+            continue
+        slot = side.setdefault(fare.carrier, {}).setdefault(fare.travel_date, {})
+        if via not in slot or _better(fare, slot[via]):
+            slot[via] = fare
+
+    def options(slot: dict[str, Fare]) -> list[tuple[int, int, str, Fare]]:
+        """(철도비를 더한 값, 철도 시간, 공항, 운임). 더 비싸면서 오래 걸리는 곳은 뺀다."""
+        kept: list[tuple[int, int, str, Fare]] = []
+        for row in sorted((fare.amount + ground[via][0], ground[via][1], via, fare)
+                          for via, fare in slot.items()):
+            if not kept or row[1] < kept[-1][1]:
+                kept.append(row)
+        return kept
+
+    direct: dict[tuple[date, date], tuple[tuple, Journey]] = {}
+    best: dict[tuple[date, date], tuple[tuple, Journey, int]] = {}
+    for carrier in sorted(outs.keys() & backs.keys()):
+        firsts = {day: options(slot) for day, slot in outs[carrier].items()}
+        seconds = {day: options(slot) for day, slot in backs[carrier].items()}
+        back_days = sorted(seconds)
+        for day, ins in firsts.items():
+            lo = bisect_left(back_days, day + timedelta(days=min_nights))
+            hi = bisect_right(back_days, day + timedelta(days=max_nights))
+            for d in back_days[lo:hi]:
+                if (weekend_only and not is_weekend_trip(day, d)) or (
+                        touch is not None and touch not in (day, d)):
+                    continue
+                key, most = (day, d), (d - day).days * DETOUR_MINUTES_PER_NIGHT
+                for cost_a, min_a, a, out in ins:
+                    for cost_b, min_b, b, back in seconds[d]:
+                        minutes = min_a + min_b
+                        if minutes == 0:
+                            continue
+                        rank = (cost_a + cost_b, minutes, carrier, a, b)
+                        if minutes <= most and (key not in best or rank < best[key][0]):
+                            best[key] = (rank, Journey(carrier, (out, back)), minutes)
+                near = [[f for via, f in slot.items() if ground[via][1] == 0]
+                        for slot in (outs[carrier][day], backs[carrier][d])]
+                if all(near):
+                    pair = tuple(min(side, key=lambda f: (f.amount, f.origin, f.destination))
+                                 for side in near)
+                    rank = (pair[0].amount + pair[1].amount, carrier)
+                    if key not in direct or rank < direct[key][0]:
+                        direct[key] = (rank, Journey(carrier, pair))
+
+    found = [
+        Detour(journey, rank[0] - journey.total_amount, minutes, direct[key][1])
+        for key, (rank, journey, minutes) in best.items() if key in direct
+    ]
+    found = [value for value in found if value.saving >= MIN_DETOUR_SAVING]
+    found.sort(key=lambda v: (-v.saving, v.estimate, v.air_journey.dates))
+    if touch is not None or not found:
+        return found
+    totals = sorted(rank[0] for rank, _ in direct.values())
+    typical, routes = totals[len(totals) // 2], {}
+    for value in found:
+        if value.estimate <= typical:
+            out, back = value.air_journey.fares
+            routes.setdefault((out.destination, back.origin), value)
+    return list(routes.values())
+
+
 def merge_searches(results, *, sort: str, limit: int) -> JourneySearch:
     """:func:`expand_stops`가 만든 구체 경로별 결과를 하나로 합친다.
 

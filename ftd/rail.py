@@ -56,6 +56,11 @@ def fallback_rate() -> Rate:
     return Rate(**_table()["fallback_rate"])
 
 
+def city(code: str) -> str | None:
+    """공항이 속한 도시. 철도로 이어지지 않는 곳이면 None."""
+    return _table()["city_of"].get(code)
+
+
 def links(airports, today: date) -> dict[tuple[str, str], Link]:
     """``airports`` 가운데 철도로 갈 수 있는 짝. 없는 짝은 섬이거나 표에 없는 곳이다.
 
