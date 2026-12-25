@@ -16,6 +16,10 @@
   비트맵이 없는 노선은 화면도 모든 날을 열어 둔다.
 * 팔지 않는 노선은 ``listItineraryFare: []``로 온다. 미운항이라고 밝히지는 않으므로
   :class:`NoFareError`다.
+* 요청 축을 되돌려 주는 ``param``까지 null인 빈 응답은 조회 결과가 아니다. 2026-12-26
+  04시와 06시 실행 모두 노선 조사와 세금 표본을 합쳐 200번 부른 뒤부터 이것만 왔고,
+  04시에 비었던 PUS<->FUK 12-26이 06시에는 정상이었다. 사이트의 요청 한도로 보인다.
+  운임 없음으로 읽지 않고 :class:`ParseError`로 중단하며, 그 노선은 더 묻지 않는다.
 """
 
 from __future__ import annotations
@@ -166,6 +170,15 @@ def travel_days(payload: dict, o: str, d: str, today: date,
     return [day for day in window if is_open(day)]
 
 
+def _is_blank(body: bytes) -> bool:
+    """요청 축(``param``)이 null인 빈 응답인지. 조회가 처리되지 않았다는 뜻이다."""
+    try:
+        payload = json.loads(body)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    return isinstance(payload, dict) and "param" in payload and payload["param"] is None
+
+
 def _legs(body: bytes, expected: list[tuple[str, str, str]]):
     """응답을 방향별 ``(운임, extras)``와 ``(세금, 유류)`` 합계로 읽는다(순수함수).
 
@@ -176,6 +189,10 @@ def _legs(body: bytes, expected: list[tuple[str, str, str]]):
         if payload["errorCode"] or payload["error"]:
             raise ParseError(
                 f"에어부산 조회 오류: {payload['errorCode']} {payload['errorDesc']}"
+            )
+        if _is_blank(body):
+            raise ParseError(
+                f"에어부산이 요청 축 없는 빈 응답을 줬다(요청 한도로 추정): 요청={expected}"
             )
         param = payload["param"]
         for index, (origin, destination, day) in enumerate(expected, 1):
@@ -332,7 +349,7 @@ class AirBusanAdapter(ChromeAdapter):
             }))
             if result["status"] != 200 or looks_like_challenge(
                 result["body"].decode("utf-8", "ignore")
-            ):
+            ) or _is_blank(result["body"]):
                 break
             if surcharge is None:
                 out_sold, in_sold = self._sold(result["body"], o, d, day)

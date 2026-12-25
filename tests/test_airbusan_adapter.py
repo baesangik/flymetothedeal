@@ -93,6 +93,34 @@ def test_empty_result_is_no_fare_not_no_service():
                         surcharge=None))
 
 
+def test_blank_reply_without_request_axes_is_not_no_fare():
+    # 2026-12-26 200번째 요청 뒤부터 온 실제 응답. 결과 없음(NoFareError)과 섞지 않는다.
+    with pytest.raises(ParseError, match="빈 응답"):
+        _parse(_capture("pusfuk_rt_20270219_blank", day="2027-02-19"))
+
+
+def test_fetch_keeps_blank_reply_and_stops_asking(monkeypatch):
+    days = [date(2027, 2, 19), date(2027, 2, 20), date(2027, 2, 21)]
+    monkeypatch.setattr("ftd.airbusan_adapter.travel_days", lambda *args: days)
+    blank = (RAW / "airbusan_pusfuk_rt_20270219_blank.json").read_bytes()
+    calls = []
+
+    class Blank(AirBusanAdapter):
+        def _ensure_page(self):
+            return None
+
+        def _call(self, page, url, body=None):
+            if body is None:
+                return {"status": 200, "type": "text/plain",
+                        "body": (RAW / "airbusan_cities_20261226.json").read_bytes()}
+            calls.append(body)
+            return {"status": 200, "type": "text/plain", "body": blank}
+
+    captures = Blank(profile_dir=None, request_pause_s=0).fetch("PUS", "FUK", "RT", "KOR")
+    assert len(calls) == 1
+    assert [cap.body for cap in captures] == [blank]
+
+
 def test_one_way_sample_splits_round_trip_surcharge():
     day = "2027-02-10"
     _, total = _legs((RAW / "airbusan_icnnrt_rt_20270210.json").read_bytes(),
