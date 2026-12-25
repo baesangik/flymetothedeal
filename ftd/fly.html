@@ -10,7 +10,7 @@
     --bg: #fff; --fg: #000; --mute: #777; --line: rgba(0,0,0,.16);
     --panel: rgba(255,255,255,.62);
     --sea: #f6f6f6; --grat: #ececec; --land: #e3e3e3; --hi: #c4c4c4; --limb: #e6e6e6;
-    --p0: #1f66d0; --p1: #8fb6ee; --p2: #d3e2f8; --p3: #ededed; --on0: #fff; --on1: #000;
+    --p0: #1f66d0; --p1: #8fb6ee; --p2: #d3e2f8; --p3: #ededed; --on0: #fff; --on1: #000; --deal: #ffd21f;
     --rail: #8a6400; --rail-bg: #faf1d6;
   }
   @media (prefers-color-scheme: dark) {
@@ -113,7 +113,7 @@
     .plan { border-left: 0; border-top: 1px solid var(--line); }
   }
 
-  /* 달력: 가격대 4단계를 한 색의 진하기로. 진할수록 싸다. */
+  /* 달력: 가격대 4단계를 한 색의 진하기로. 진할수록 싸다. 유난히 싼 날은 노랑, 그중 최저가는 테두리. */
   .cal-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px;
     padding: 0 4px 0 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
   .cal-bar button { padding: 10px 14px; cursor: pointer; }
@@ -145,6 +145,8 @@
   [data-p="1"] { background: var(--p1); color: var(--on1); }
   [data-p="2"] { background: var(--p2); }
   [data-p="3"] { background: var(--p3); }
+  [data-p="deal"] { background: var(--deal); color: #000; }
+  .day.min { box-shadow: 0 0 0 2px var(--fg); font-weight: 700; }
   .day.end { background: var(--fg); color: var(--bg); font-weight: 700; }
   .day.end small { font-weight: 400; }
   .day:focus-visible { outline: 2px solid var(--fg); outline-offset: 1px; z-index: 2; }
@@ -651,25 +653,29 @@ function renderCalendar() {
   function bounds(values) {
     const v = [...values].sort((a, b) => a - b);
     const cuts = [1, 2, 3].map((q) => Math.round(v[Math.floor(v.length * q / 4)] / 10000) * 10000);
-    return [...new Set(cuts)].filter((c) => v[0] < c && c <= v.at(-1));
+    // 싼 쪽 1/4 안에서도 그 경계보다 5만원 이상 더 싼 날은 따로 뗀다. 없으면 null.
+    const deal = cuts[0] - 50000;
+    return { cuts: [...new Set(cuts)].filter((c) => v[0] < c && c <= v.at(-1)), deal: v[0] < deal ? deal : null, min: v[0] };
   }
 
   function paint() {
     shown = depart ? returns.get(depart) : best;
-    const cuts = bounds(shown.values()), n = cuts.length;
+    const { cuts, deal, min } = bounds(shown.values()), n = cuts.length;
     const tone = (i) => n ? Math.round(i * 3 / n) : 2;
     for (const c of cells) {
       const d = c.dataset.d, v = shown.get(d), end = d === depart || d === back;
       // 가는 날을 고른 뒤에도 다른 가는 날로 바로 바꿀 수 있다.
       c.disabled = !best.has(d) && !shown.has(d);
       c.classList.toggle("end", end);
-      if (v === undefined || end) delete c.dataset.p; else c.dataset.p = tone(cuts.filter((x) => x <= v).length);
-      c.lastChild.textContent = d === depart ? (back === depart ? "당일" : "출발") : d === back ? "복귀" : depart && v ? man(v) : "";
-      c.setAttribute("aria-label", fmt(d) + (v ? ` ${won(v)}` : "") + (d === depart ? " 가는 날" : d === back ? " 오는 날" : "") + (holName(d) && ` ${holName(d)}`));
+      if (v === undefined || end) delete c.dataset.p; else c.dataset.p = v < deal ? "deal" : tone(cuts.filter((x) => x <= v).length);
+      const low = v === min && !end;
+      c.classList.toggle("min", low);
+      c.lastChild.textContent = d === depart ? (back === depart ? "당일" : "출발") : d === back ? "복귀" : v && (depart || low) ? man(v) : "";
+      c.setAttribute("aria-label", fmt(d) + (v ? ` ${won(v)}` : "") + (low ? " 최저가" : "") + (d === depart ? " 가는 날" : d === back ? " 오는 날" : "") + (holName(d) && ` ${holName(d)}`));
     }
     const m = (i) => cuts[i] / 10000;
-    $("#scale").innerHTML = n ? Array.from({ length: n + 1 }, (_, i) =>
-      `<span data-p="${tone(i)}">${i === 0 ? `${m(0)}만원 미만` : i === n ? `${m(n - 1)}만원 이상` : `${m(i - 1)}~${m(i)}만원`}</span>`).join("")
+    $("#scale").innerHTML = n ? (deal ? `<span data-p="deal">${deal / 10000}만원 미만</span>` : "") + Array.from({ length: n + 1 }, (_, i) =>
+      `<span data-p="${tone(i)}">${i === 0 ? (deal ? `${deal / 10000}~${m(0)}만원` : `${m(0)}만원 미만`) : i === n ? `${m(n - 1)}만원 이상` : `${m(i - 1)}~${m(i)}만원`}</span>`).join("")
       : `<span data-p="2">${won(shown.values().next().value)}</span>`;
     $("#cal-x").hidden = !depart;
     $("#cal-t").textContent = back ? `${fmt(depart)} – ${fmt(back)} · ${wonEst(shown.get(back))}`
