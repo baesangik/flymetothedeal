@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 from ftd import db, runner
 from ftd.adapter import CarrierAdapter
+from ftd.airbusan_adapter import AirBusanAdapter
 from ftd.eastarjet_adapter import EastarJetAdapter
 from ftd.jejuair_adapter import JejuAirAdapter
 from ftd.jinair_adapter import JinAirAdapter
@@ -38,6 +39,7 @@ ADAPTERS = (
     AdapterSpec("트리니티항공", TrinityAirwaysAdapter, "RT", "KOR"),
     AdapterSpec("이스타항공", EastarJetAdapter, "RT", "KOR"),
     AdapterSpec("피치항공", PeachAdapter, "RT", "KOR"),
+    AdapterSpec("에어부산", AirBusanAdapter, "RT", "KOR"),
 )
 
 

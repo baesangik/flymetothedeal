@@ -45,6 +45,7 @@ def test_carrier_names_include_registered_adapters():
         "TW": "트리니티항공",
         "ZE": "이스타항공",
         "MM": "피치항공",
+        "BX": "에어부산",
     }
 
 
