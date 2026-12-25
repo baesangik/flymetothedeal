@@ -12,6 +12,8 @@ import pytest
 
 from ftd import runner
 from ftd.adapter import (
+    BotChallengeError,
+    BrowserGoneError,
     CarrierAdapter,
     NoFareError,
     NoServiceError,
@@ -21,6 +23,7 @@ from ftd.adapter import (
     Route,
 )
 from ftd.jejuair_adapter import (
+    ROUTES_PER_PAGE,
     JejuAirAdapter,
     UnsupportedRequest,
     _calendar_search_months,
@@ -130,6 +133,52 @@ def test_waits_for_site_calendar_loading_to_finish():
 
     assert page.selector == ".lowfare-loading-overlay"
     assert page.loading.waited == {"state": "hidden", "timeout": 12_345}
+
+
+class _ReloadingAdapter(JejuAirAdapter):
+    """페이지와 세션만 대신한다. 다시 연 횟수를 센다."""
+
+    def __init__(self, challenge=False):
+        super().__init__(profile_dir=None)
+        self.reloads = 0
+        self.challenge = challenge
+        self._session = self
+
+    def _ensure_page(self):
+        return self
+
+    def reload(self, **kwargs):
+        self.reloads += 1
+
+    def _ready_locator(self, page):
+        return self
+
+    def wait_for(self, **kwargs):
+        pass
+
+    def assert_no_challenge(self, label, **kwargs):
+        if self.challenge:
+            raise BotChallengeError(label)
+
+    def _dismiss_overlays(self, page):
+        return []
+
+
+def test_page_is_reopened_every_few_routes():
+    adapter = _ReloadingAdapter()
+    counts = []
+    for _ in range(ROUTES_PER_PAGE * 2 + 1):
+        adapter._fresh_page()
+        counts.append(adapter.reloads)
+    assert counts == [0] * ROUTES_PER_PAGE + [1] * ROUTES_PER_PAGE + [2]
+
+
+def test_challenge_after_reopening_stops_the_carrier():
+    adapter = _ReloadingAdapter(challenge=True)
+    for _ in range(ROUTES_PER_PAGE):
+        adapter._fresh_page()
+    with pytest.raises(BrowserGoneError, match="BotChallengeError"):
+        adapter._fresh_page()
 
 
 def test_response_capture_keeps_actual_post_body_without_duplicate_field():

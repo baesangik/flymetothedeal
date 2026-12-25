@@ -40,6 +40,14 @@ localStorage에 60분간 캐시하고, **캐시가 있으면 요청 자체를 �
 노선 사이/실행 사이에 캐시가 남아 응답을 영영 기다리게 된다. 매 요청 전에
 그 키들을 지운다.
 
+페이지 다시 열기
+----------------
+
+사이트 화면은 노선을 바꿀 때마다 메모리를 쌓고 놓지 않는다. 한 페이지로 31개
+노선을 돌면 노선당 42초가 221초까지 늘었고(2026-12-25), 2026-12-26에는 04시와
+06시 모두 10번째 노선 근처에서 렌더러가 V8 OOM으로 크래시했다. 그래서
+:data:`ROUTES_PER_PAGE`개 노선마다 페이지를 다시 연다.
+
 캡처 창의 근거
 --------------
 
@@ -77,6 +85,7 @@ from playwright.sync_api import (
 
 from ftd.adapter import (
     AdapterError,
+    BrowserGoneError,
     NoFareError,
     NoServiceError,
     NonIntegerAmountError,
@@ -105,6 +114,8 @@ CALENDAR_DAYS = 180
 PROMO_CLOSE = "#btn-close-nday"
 #: 응답 1회가 덮는 달 수. 요청 간격은 이와 별개로 1개월이다.
 MONTHS_PER_RESPONSE = 2
+#: 페이지를 다시 열기 전까지 한 페이지로 수집하는 노선 수.
+ROUTES_PER_PAGE = 4
 #: 사이트가 가격 렌더링을 끝낸 뒤 제거하는 로딩 오버레이.
 LOWFARE_LOADING = ".lowfare-loading-overlay"
 
@@ -212,6 +223,7 @@ class JejuAirAdapter(ChromeAdapter):
     ):
         super().__init__(profile_dir=profile_dir, channel=channel, timeout_ms=timeout_ms)
         self.calendar_days = calendar_days
+        self._page_routes = 0   # 지금 페이지로 수집한 노선 수
 
     # ------------------------------------------------------------------
     # 정상 Chrome 세션
@@ -219,6 +231,29 @@ class JejuAirAdapter(ChromeAdapter):
 
     def _ready_locator(self, page: Page):
         return page.get_by_text("항공권 예매", exact=True).first
+
+    def _fresh_page(self) -> Page:
+        """수집할 페이지. 노선을 :data:`ROUTES_PER_PAGE`개 돌았으면 다시 연다.
+
+        다시 열지 못하거나 확인 화면이 나오면 다음 노선에서 또 두드리지 않도록
+        :class:`BrowserGoneError`로 항공사를 중단한다.
+        """
+        page = self._ensure_page()
+        if self._page_routes >= ROUTES_PER_PAGE:
+            try:
+                page.reload(wait_until="domcontentloaded", timeout=self.timeout_ms)
+                self._ready_locator(page).wait_for(state="visible", timeout=self.timeout_ms)
+                self._session.assert_no_challenge(
+                    self.label, passive_recaptcha=self.passive_recaptcha
+                )
+            except (PlaywrightError, AdapterError) as exc:
+                raise BrowserGoneError(
+                    f"제주항공 페이지를 다시 열지 못했다: {type(exc).__name__}: {exc}"
+                ) from exc
+            self._dismiss_overlays(page)
+            self._page_routes = 0
+        self._page_routes += 1
+        return page
 
     @staticmethod
     def _visible_station_buttons(page: Page, station_type: str):
@@ -350,7 +385,7 @@ class JejuAirAdapter(ChromeAdapter):
     def fetch(self, o: str, d: str, trip_type: str, pos: str) -> list[RawCapture]:
         require_supported(self, o, d, trip_type, pos, label=self.label)
 
-        page = self._ensure_page()
+        page = self._fresh_page()
         today = datetime.now(ZoneInfo("Asia/Seoul")).date()
         horizon = today + timedelta(days=self.calendar_days - 1)
         captures: list[RawCapture] = []
