@@ -184,7 +184,6 @@
       <button data-v="round" aria-pressed="true">왕복</button>
       <button data-v="multi">다구간</button>
     </div>
-    <div class="sub" id="trip-sub"><span class="label">왕복에 더해, 한 도시로 들어가 다른 도시에서 돌아오는 일정도 찾습니다. 항공사는 하나. 도시 사이는 철도로 어림하고, 공항에서 시내까지는 빠져 있습니다.</span></div>
     <div class="row" data-group="len">
       <button data-v="any" aria-pressed="true">알빠노</button>
       <button data-v="range">n박 n일</button>
@@ -228,7 +227,7 @@ document.querySelectorAll(".row[data-group]").forEach((row) => {
     const b = e.target.closest("button"); if (!b) return;
     row.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", x === b));
     state[row.dataset.group] = b.dataset.v;
-    $(`#${row.dataset.group}-sub`).classList.toggle("on", ["range", "multi"].includes(b.dataset.v));
+    $(`#${row.dataset.group}-sub`)?.classList.toggle("on", ["range", "multi"].includes(b.dataset.v));
   });
 });
 
