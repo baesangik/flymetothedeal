@@ -174,7 +174,7 @@ def test_index_is_simple_lowest_fare_search(web_client):
                   "왕복", "다구간"):
         assert label in text
     assert "/api/lowest" in text
-    assert "/api/detours" in text and "괴상한 추천" in text
+    assert "/api/detours" in text and "다른 도시 공항으로" in text
     for part in ("다음 최저가", "가는 날을 고르세요", "오는 날을 고르세요"):
         assert part in text
     assert "추천 여정" not in text  # 기간은 사용자가 두 날을 눌러서만 정한다

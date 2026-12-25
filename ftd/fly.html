@@ -72,7 +72,7 @@
   .rail svg { width: 22px; height: 11px; margin-right: 6px; vertical-align: -1px; }
   .it .est { grid-column: 1 / -1; text-align: right; font-size: 17px; font-weight: 300; font-variant-numeric: tabular-nums; }
   .al { width: 16px; height: 16px; margin-right: 5px; vertical-align: -3px; outline: 1px solid var(--line); outline-offset: -1px; }
-  .odd { padding: 9px 12px; border-bottom: 1px solid var(--line); font-size: 13px; font-weight: 700; }
+  .other-h { padding: 9px 12px; border-bottom: 1px solid var(--line); font-size: 13px; font-weight: 700; }
   .save { grid-column: 1 / -1; text-align: right; color: var(--rail); font-size: 13px; }
   .more .it { border-top: 1px solid var(--line); }
   .fold { display: flex; justify-content: space-between; width: 100%; padding: 9px 12px; cursor: pointer;
@@ -317,11 +317,11 @@ $("#go").onclick = async () => {
     tapped.length = 0;
     result = { all: rows, rows, soon, multi, noRail: j.no_rail, rate: j.rate, params: p, trips: j.trips, carriers: j.carrier_names, at: j.latest_observed_at };
     sortRows(rows);
-    out.innerHTML = '<div class="panel" id="cal"></div><div id="odd" style="margin-top:12px"></div><div id="cities" style="margin-top:12px"></div>';
+    out.innerHTML = '<div class="panel" id="cal"></div><div id="cities" style="margin-top:12px"></div>';
     renderCalendar();
     renderCities();
     // 목적지를 골랐을 때만, 다른 도시로 드나들고 기차를 타는 편이 싼 일정을 뒤이어 찾는다.
-    if (!multi && state.dest.size) { result.dest = dest; loadOdd(); }
+    if (!multi && state.dest.size) { result.dest = dest; loadOther(); }
   } catch (e) {
     out.innerHTML = `<div class="panel msg">실패: ${String(e.message || e).replace(/</g, "&lt;")}</div>`;
   } finally { $("#go").disabled = false; }
@@ -346,11 +346,11 @@ function airline(code) {
   return `<span style="white-space:nowrap">${icon}${result.carriers[code] || code}</span>`;
 }
 
-// ── 괴상한 추천 ── 곁다리라서 못 받으면 조용히 빠진다.
-async function loadOdd(depart, back) {
-  const now = result, id = now.oddId = (now.oddId || 0) + 1, box = $("#odd");
+// ── 다른 동선 ── 다른 도시 공항으로 드나드는 일정. 곁다리라서 못 받으면 조용히 빠진다.
+async function loadOther(depart, back) {
+  const now = result, id = now.otherId = (now.otherId || 0) + 1;
   if (!now.dest) return;
-  box.innerHTML = "";
+  now.other?.remove(); now.other = null;
   const p = new URLSearchParams(now.params);
   p.delete("candidates"); p.set("destinations", now.dest.join(",")); p.set("via", JP.join(","));
   if (depart) p.set("touch", depart);
@@ -360,19 +360,28 @@ async function loadOdd(depart, back) {
     if (!r.ok) return;
     rows = (await r.json()).detours;
   } catch { return; }
-  if (now !== result || id !== now.oddId) return;
+  if (now !== result || id !== now.otherId) return;
   if (depart) rows = rows.filter((x) => x.depart_date === depart && (!back || x.last_date === back));
-  rows.sort((a, b) => b.saving_amount - a.saving_amount);
+  rows.sort((a, b) => cost(a) - cost(b) || a.depart_date.localeCompare(b.depart_date));
   if (!rows.length) return;
-  const [first, ...rest] = rows, el = section(tap(first, oddTitle(first)), rest, (x) => tap(x, oddTitle(x)),
-    `다른 괴상한 길 ${rest.length}건`);
-  el.insertAdjacentHTML("afterbegin", '<div class="odd">괴상한 추천</div>');
-  el.insertAdjacentHTML("beforeend", '<div class="foot">날짜가 같은 직행 왕복보다 싼 우회입니다. 철도비는 중심역 사이 정가로 어림했고, 공항에서 시내까지는 빠져 있습니다.</div>');
-  box.append(el);
+  const [first, ...rest] = rows, el = section(tap(first, otherTitle(first)), rest, (x) => tap(x, otherTitle(x)),
+    `다른 동선 ${rest.length}건`);
+  el.insertAdjacentHTML("afterbegin", '<div class="other-h">다른 도시 공항으로</div>');
+  el.dataset.cost = cost(first);
+  now.other = el;
+  placeOther();
+}
+
+// 도시 묶음들과 같이 가격순으로 놓는다. 왕복이 더 싸면 왕복이 위다.
+function placeOther() {
+  const el = result.other, box = $("#cities");
+  if (!el) return;
+  el.remove();
+  box.insertBefore(el, [...box.children].find((x) => !x.dataset.cost || +x.dataset.cost > +el.dataset.cost) || null);
 }
 
 // "나고야 왕복으로 도쿄" / "오사카로 들어가 도쿄에서 귀국"
-function oddTitle(x) {
+function otherTitle(x) {
   const name = (c) => NAMES[c] || c, a = name(x.route[1]), b = name(x.route.at(-2)), t = name(x.target);
   return a === b ? `${a} 왕복으로 ${t}` : x.route.length > 4 ? `${a} → ${t} → ${b}` : `${a} → ${b}`;
 }
@@ -444,7 +453,9 @@ function renderCities(limit = 30) {
   }
   for (const [name, [first, ...rest]] of [...cities].slice(0, limit)) {
     const label = rest.length && `${result.soon ? "다음 일정" : "다음 최저가"} ${(rest[0].rail ? wonEst : won)(cost(rest[0]))}${rest.length > 1 ? ` 외 ${(rest.length - 1).toLocaleString("ko-KR")}건` : ""}`;
-    box.append(section(tap(first, name), rest, (x) => tap(x), label));
+    const el = section(tap(first, name), rest, (x) => tap(x), label);
+    el.dataset.cost = cost(first);
+    box.append(el);
   }
   if (cities.size > limit) {
     const b = document.createElement("button");
@@ -455,6 +466,7 @@ function renderCities(limit = 30) {
   }
   const at = result.at ? new Date(result.at).toLocaleString("ko-KR", { timeZone: "Asia/Seoul", month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : "-";
   box.insertAdjacentHTML("beforeend", `<div class="foot" style="border:0">${result.rows === result.all ? (result.multi ? `도시 조합마다 ${result.soon ? "빠른" : "싼"} 출발일 20개까지. 다른 날은 달력에서 고르세요. ` : "출발일마다 가장 싼 일정 1건. ") : ""}왕복 달력 가격의 합(추정).${result.multi ? ` ${railNote()} 예매는 항공사 다구간 검색에서 확인하세요.` : ""} 최근 수집 ${at}</div>`);
+  placeOther();
 }
 
 // ── 일정 개요 ── 누른 일정 바로 아래에 지도와 달력을 편다. 한 번에 하나만.
@@ -663,7 +675,7 @@ function renderCalendar() {
   async function select(a, b) {
     const same = a === depart, id = ++request;
     depart = a; back = b; paint();
-    loadOdd(a, b);
+    loadOther(a, b);
     if (!a) { result.rows = result.all; renderCities(); return; }
     if (!same || !result.touch) {
       result.touch = null;

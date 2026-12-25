@@ -922,16 +922,16 @@ def test_detours_match_brute_force(open_jaw_fares, ground, options):
 
     found = itinerary.find_detours(open_jaw_fares, HOMES, ground, **given)
     got = {v.air_journey.dates: (v.estimate, v.direct.total_amount) for v in found}
-    assert [v.saving for v in found] == sorted((v.saving for v in found), reverse=True)
+    assert [v.estimate for v in found] == sorted(v.estimate for v in found)
     if touch:
         assert got == wins
         return
-    # 날짜가 자유로우면 평소 직행보다 싼 것만, 드나드는 곳마다 가장 많이 아끼는 1건.
+    # 날짜가 자유로우면 평소 직행보다 싼 것만, 드나드는 곳마다 가장 싼 1건.
     typical = sorted(direct.values())[len(direct) // 2]
     kept = {days: pair for days, pair in wins.items() if pair[0] <= typical}
     assert got.items() <= kept.items() and bool(got) == bool(kept)
     if kept:
-        assert found[0].saving == max(b - a for a, b in kept.values())
+        assert found[0].estimate == min(total for total, _ in kept.values())
     routes = [(v.air_journey.fares[0].destination, v.air_journey.fares[1].origin) for v in found]
     assert len(routes) == len(set(routes))
 

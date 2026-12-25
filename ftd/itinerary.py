@@ -1205,7 +1205,7 @@ def find_detours(
     fares, homes, ground: dict[str, tuple[int, int]], *, min_nights: int = 0,
     max_nights: int = 14, weekend_only: bool = False, touch: date | None = None,
 ) -> list[Detour]:
-    """목적지로 바로 가는 것보다 싼 우회를 절약액이 큰 순으로 찾는다. 순수함수다.
+    """목적지로 바로 가는 것보다 싼 우회를 예상가가 낮은 순으로 찾는다. 순수함수다.
 
     ``ground``는 드나들 공항마다 목적지까지의 편도 (비용, 분)이고, 목적지 자신의
     공항은 ``(0, 0)``이다. 들어가는 곳과 나오는 곳은 달라도 되지만 두 항공 구간은
@@ -1214,7 +1214,7 @@ def find_detours(
 
     ``touch``가 없으면 날짜가 자유로운 것으로 본다. 직행이 유난히 비싼 날의 우회는
     날짜만 옮겨도 지므로, 직행 총액의 중앙값보다 비싼 우회는 버리고 (들어가는 곳,
-    나오는 곳)마다 1건만 남긴다. ``touch``가 있으면 그날 떠나거나 돌아오는 날짜
+    나오는 곳)마다 가장 싼 1건만 남긴다. ``touch``가 있으면 그날 떠나거나 돌아오는 날짜
     짝마다 1건씩 준다.
     """
     homes = set(homes)
@@ -1276,7 +1276,7 @@ def find_detours(
         for key, (rank, journey, minutes) in best.items() if key in direct
     ]
     found = [value for value in found if value.saving >= MIN_DETOUR_SAVING]
-    found.sort(key=lambda v: (-v.saving, v.estimate, v.air_journey.dates))
+    found.sort(key=lambda v: (v.estimate, -v.saving, v.air_journey.dates))
     if touch is not None or not found:
         return found
     totals = sorted(rank[0] for rank, _ in direct.values())

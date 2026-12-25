@@ -1121,7 +1121,7 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
     ) -> dict[str, Any]:
         """목적지로 바로 가는 것보다, 다른 도시로 드나들며 철도를 타는 편이 싼 일정.
 
-        목적지 도시마다 절약액이 큰 순이다. ``saving_amount``는 날짜가 같은 직행 왕복
+        목적지 도시마다 예상가가 낮은 순이다. ``saving_amount``는 날짜가 같은 직행 왕복
         최저가에서 철도비까지 더한 예상가를 뺀 값이다. 철도가 없는 목적지는 빠진다.
         """
         if touch:
