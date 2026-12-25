@@ -569,7 +569,11 @@ function toggleTrip(el) {
   ov.className = "ov"; ov.innerHTML = tripMap(x) + tripDays(x);
   el.after(ov); el.setAttribute("aria-expanded", true);
   const map = ov.querySelector(".map");
-  if (map) { map.onpointerenter = map.onclick = () => drawTrip(map); drawTrip(map); }
+  // 처음엔 다 그려진 채로 두고, 올릴 때마다 처음부터 다시 그린다. 누름은 재생 중이면 끊지 않는다.
+  if (map) {
+    map.onpointerenter = () => { map.getAnimations({ subtree: true }).forEach((a) => a.cancel()); drawTrip(map); };
+    map.onclick = () => drawTrip(map);
+  }
 }
 $("#out").addEventListener("click", (e) => { const el = e.target.closest(".tap"); if (el) toggleTrip(el); });
 $("#out").addEventListener("keydown", (e) => {
