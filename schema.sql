@@ -173,6 +173,26 @@ WHERE obs_id IN (
              trip_type, point_of_sale, currency, price_kind
 );
 
+-- 화면에 보일 가격. 최신 관측 중 항공사가 지금 파는 노선(가장 최근 route_offer에
+-- 있고 수집에서 빼지 않은 것)만 남긴다. 단항했거나 수집에서 뺀 노선은 더 묻지 않아
+-- 마지막 가격이 price_obs_latest에 영영 남기 때문이다. 노선표는 한국→일본만 담으므로
+-- 오는 편은 뒤집어 맞춘다. 노선 조사 이력이 없는 항공사는 거르지 않는다.
+CREATE VIEW IF NOT EXISTS price_obs_on_sale AS
+WITH offer AS (
+    SELECT carrier, origin, destination, excluded FROM route_offer
+    WHERE (carrier, run_id) IN (
+        SELECT carrier, run_id FROM route_offer
+        WHERE offer_id IN (SELECT max(offer_id) FROM route_offer GROUP BY carrier)
+    )
+)
+SELECT * FROM price_obs_latest
+WHERE carrier NOT IN (SELECT carrier FROM offer)
+   OR (carrier, origin, destination) IN (
+        SELECT carrier, origin, destination FROM offer WHERE excluded = 0
+        UNION
+        SELECT carrier, destination, origin FROM offer WHERE excluded = 0
+   );
+
 -- ===========================================================================
 -- 3층 마스터: route_snapshot — 운항 노선 관측
 -- ===========================================================================

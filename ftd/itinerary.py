@@ -1,6 +1,6 @@
 """다구간 여정 조합. 이미 쌓인 가격 관측으로 최저가 동선을 만든다.
 
-이 모듈은 수집하지 않는다. ``price_obs_latest``와 ``fare_override_live``에 있는
+이 모듈은 수집하지 않는다. ``price_obs_on_sale``과 ``fare_override_live``에 있는
 관측만 읽는다. 조합 규칙(:func:`search`)은 순수함수로 두고 DB 읽기
 (:func:`load_fares`)와 분리해서, 규칙은 네트워크도 DB도 없이 검증한다.
 
@@ -1357,7 +1357,7 @@ def merge_searches(results, *, sort: str, limit: int) -> JourneySearch:
 _OBS_SQL = """
 SELECT obs_id, observed_at, carrier, origin, destination, travel_date,
        trip_type, point_of_sale, currency, price_kind, amount
-FROM price_obs_latest
+FROM price_obs_on_sale
 WHERE amount IS NOT NULL
   AND currency = ? AND point_of_sale = ?
   AND price_kind IN ({kinds})
@@ -1382,7 +1382,7 @@ def load_fares(conn: sqlite3.Connection, query: JourneyQuery) -> list[Fare]:
     """질의가 실제로 쓰는 방향·기간·통화만 읽는다.
 
     ``price_obs``는 append-only라서 같은 자연키가 재파싱분까지 쌓인다. 그래서
-    ``price_obs_latest`` 뷰만 읽는다. 수동 입력은 살아 있는 것만 보는
+    ``price_obs_on_sale`` 뷰만 읽는다. 수동 입력은 살아 있는 것만 보는
     ``fare_override_live``에서 온다.
     """
     directions = query.directions()

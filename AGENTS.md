@@ -124,8 +124,14 @@
   항공사가 미운항을 **명시**했을 때만 `NoServiceError`(러너가
   `route_snapshot.is_operating=0`으로 기록하고 계속)다. 정상 응답에서 판매
   가능한 운임이 없다는 것만 확인되고 운항 여부는 구분할 수 없으면
-  `NoFareError`로 raw만 보존하며, `price_obs`/`route_snapshot`에는 쓰지 않고
+  `NoFareError`로 raw만 보존하며, 아래의 옛 가격 지우기 말고는
+  `price_obs`/`route_snapshot`에 쓰지 않고
   계속한다. 그 외는 `ParseError`(중단)다.
+- 지금 예약할 수 없는 가격은 보이지 않는다(2026-12-27 사용자 결정). 정상 응답
+  (`NoServiceError`/`NoFareError` 포함)에서 전에 가격이 있던 날이 빠지면 러너가 그날을
+  `amount=NULL`, `absent_from_response`로 덮는다. `ParseError`나 본문 없는 응답은
+  매진이 아니라 모르는 것이므로 덮지 않는다. 화면은 `price_obs_on_sale` 뷰만 읽는다
+  (최신 관측에서 최신 노선표에 없거나 수집에서 뺀 노선을 거른 것).
 - 0건을 뭉뚱그리면 응답 구조가 바뀌었을 때 전 노선이 "운항 안 함"으로 조용히
   기록된다. fail-closed로 막으려던 바로 그 실패이므로 절대 섞지 않는다.
 - 한 실행에서 미운항 비율이 `runner.MAX_NO_SERVICE_RATIO`를 넘으면 중단한다.

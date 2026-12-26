@@ -366,3 +366,105 @@ def test_catch_up_ignores_observations_before_the_cutoff(conn):
     runner.collect(conn, Recording(NoServiceError("미운항"), routes=(("ICN", "KIX"),)),
                    spacing=0, skip_observed_since="2999-01-01T00:00:00Z")
     assert fetched == [("ICN", "KIX")]
+
+
+class _Scripted(_Adapter):
+    """부를 때마다 다음 결과(가격이 있는 (날짜, 금액) 목록 또는 예외)를 낸다."""
+
+    def __init__(self, *results, offered=(("ICN", "KIX"),), excluded=()):
+        super().__init__(None, routes=[p for p in offered if p not in excluded])
+        self.results, self.offered, self.clock = list(results), offered, 0
+
+    def offered_routes(self) -> list[Route]:
+        return [Route(self.carrier, o, d) for o, d in self.offered]
+
+    def fetch(self, o, d, trip_type, pos):
+        self.clock += 1
+        return [replace(cap, req_trip_type="RT", req_date_from="2026-09-10",
+                        req_date_to="2026-09-20", captured_at=f"2026-09-09T00:00:0{self.clock}Z")
+                for cap in super().fetch(o, d, trip_type, pos)]
+
+    def capture_directions(self, cap):
+        return [(cap.req_origin, cap.req_destination), (cap.req_destination, cap.req_origin)]
+
+    def parse(self, cap):
+        result = self.results[int(cap.captured_at[-2]) - 1]
+        if isinstance(result, Exception):
+            raise result
+        return [
+            PriceObs(carrier=self.carrier, origin=o, destination=d, travel_date=day,
+                     trip_type=kind, point_of_sale="KOR", currency="KRW",
+                     price_kind="calendar", amount=amount)
+            for day, amount in result
+            for o, d, kind in ((cap.req_origin, cap.req_destination, "RT_OUT"),
+                               (cap.req_destination, cap.req_origin, "RT_IN"))
+        ]
+
+
+def _shown(conn, view="price_obs_on_sale"):
+    return {(r["origin"], r["travel_date"]): r["amount"] for r in conn.execute(
+        f"SELECT * FROM {view} WHERE amount IS NOT NULL")}
+
+
+@pytest.mark.parametrize("empty", [NoFareError("없음"), NoServiceError("미운항")])
+def test_empty_answer_clears_old_prices_in_both_directions(conn, empty):
+    """정상 응답이 통째로 비면, 물어본 기간의 옛 가격만 지운다."""
+    adapter = _Scripted([("2026-09-12", 100_000), ("2026-09-25", 90_000)], empty)
+    runner.collect(conn, adapter, spacing=0)
+    assert len(_shown(conn)) == 4
+    runner.collect(conn, adapter, spacing=0)
+
+    assert _shown(conn) == {("ICN", "2026-09-25"): 90_000, ("KIX", "2026-09-25"): 90_000}
+    gone = conn.execute("SELECT * FROM price_obs WHERE amount IS NULL").fetchall()
+    assert len(gone) == 2
+    assert all(r["extras"] == '{"absent_from_response": true}' for r in gone)
+
+
+def test_day_missing_from_answer_clears_only_that_day(conn):
+    adapter = _Scripted([("2026-09-12", 100_000), ("2026-09-13", 90_000)],
+                        [("2026-09-13", 95_000)])
+    runner.collect(conn, adapter, spacing=0)
+    runner.collect(conn, adapter, spacing=0)
+    assert _shown(conn) == {("ICN", "2026-09-13"): 95_000, ("KIX", "2026-09-13"): 95_000}
+
+
+def test_parse_failure_does_not_clear_prices(conn):
+    """못 읽은 응답은 매진이 아니라 모르는 것이다."""
+    adapter = _Scripted([("2026-09-12", 100_000)], ParseError("구조가 바뀌었다"))
+    runner.collect(conn, adapter, spacing=0)
+    runner.collect(conn, adapter, spacing=0)
+    assert len(_shown(conn)) == 2
+
+
+def test_reparse_keeps_vanished_prices_cleared(conn):
+    adapter = _Scripted([("2026-09-12", 100_000)], NoFareError("없음"))
+    runner.collect(conn, adapter, spacing=0)
+    runner.collect(conn, adapter, spacing=0)
+    runner.reparse(conn, adapter)
+    assert _shown(conn) == {}
+
+
+def test_reparsing_an_old_empty_answer_keeps_newer_prices(conn):
+    adapter = _Scripted(NoFareError("없음"), [("2026-09-12", 100_000)])
+    first = runner.collect(conn, adapter, spacing=0)
+    runner.collect(conn, adapter, spacing=0)
+    runner.reparse(conn, adapter, run_id=first["run_id"])
+    assert len(_shown(conn)) == 2
+
+
+def test_routes_no_longer_offered_or_excluded_are_hidden(conn):
+    """안 파는 노선과 수집에서 뺀 노선은 숨기되 관측은 남긴다."""
+    day = [("2026-09-12", 100_000)]
+    both = (("ICN", "KIX"), ("ICN", "NRT"))
+    runner.collect(conn, _Scripted(day, day, offered=both), spacing=0)
+    assert conn.execute("SELECT count(*) FROM price_obs_on_sale").fetchone()[0] == 4
+
+    runner.collect(conn, _Scripted(day, offered=both[:1]), spacing=0)
+    assert set(_shown(conn)) == {("ICN", "2026-09-12"), ("KIX", "2026-09-12")}
+    assert conn.execute("SELECT count(*) FROM price_obs_on_sale WHERE destination='NRT' "
+                        "OR origin='NRT'").fetchone()[0] == 0
+    assert len(conn.execute("SELECT * FROM price_obs_latest").fetchall()) == 4
+
+    runner.collect(conn, _Scripted(day, offered=both, excluded=both[:1]), spacing=0)
+    assert conn.execute("SELECT count(*) FROM price_obs_on_sale WHERE destination='KIX' "
+                        "OR origin='KIX'").fetchone()[0] == 0

@@ -124,6 +124,20 @@ def capture_directions(adapter: CarrierAdapter, cap: RawCapture) -> list[tuple[s
     return directions
 
 
+def _clear_vanished(conn: sqlite3.Connection, adapter: CarrierAdapter, capture_id: str,
+                    cap: RawCapture, rows: list) -> int:
+    """정상 응답에서 빠진 날의 옛 가격을 "가격 없음" 행으로 덮는다.
+
+    ``ParseError``나 본문 없는 응답에는 부르지 않는다. 그건 매진이 아니라 모르는 것이다.
+    """
+    gone = db.vanished_fares(conn, cap, capture_directions(adapter, cap), rows)
+    if gone:
+        log.info("%s %s->%s %s..%s: 응답에서 사라진 가격 %d건을 가격 없음으로 기록",
+                 adapter.carrier, cap.req_origin, cap.req_destination,
+                 cap.req_date_from, cap.req_date_to, len(gone))
+    return _commit_rows(conn, capture_id, cap.captured_at, adapter, gone)
+
+
 def _insert_route_snapshots(conn: sqlite3.Connection, capture_id: str,
                             observed_at: str, rows: list) -> None:
     """한 capture에 여러 실제 방향이 있으면 방향별 snapshot을 남긴다.
@@ -152,6 +166,8 @@ def collect_route(conn: sqlite3.Connection, adapter: CarrierAdapter, run_id: str
     미운항을 명시한 경우에만 ``route_snapshot.is_operating=0``으로 남긴다.
     ``NoFareError``는 판매 가능한 운임이 없다는 것만 확실하고 운항 여부는
     불명확한 경우다. raw만 보존하고 가격이나 노선 snapshot은 쓰지 않는다.
+    다만 정상 응답(위 둘 포함)에서 전에 가격이 있던 날이 빠졌으면 그날을
+    ``amount=NULL``로 덮는다(:func:`_clear_vanished`).
     구조를 못 찾은 0건은 여기 오지 않는다(어댑터가 ``ParseError``로 던진다).
     """
     res = RouteResult(Route(adapter.carrier, origin, destination), trip_type, pos)
@@ -178,6 +194,7 @@ def collect_route(conn: sqlite3.Connection, adapter: CarrierAdapter, run_id: str
             had_no_fare = True
             res.n_no_fare_captures += 1
             res.error = str(e)
+            res.n_rows += _clear_vanished(conn, adapter, capture_id, cap, [])
             log.info("%s %s->%s 판매 운임 없음(운항 여부 불명): %s",
                      adapter.carrier, origin, destination, e)
             continue
@@ -191,6 +208,7 @@ def collect_route(conn: sqlite3.Connection, adapter: CarrierAdapter, run_id: str
                 db.insert_route_snapshot(conn, capture_id, cap.captured_at,
                                          adapter.carrier, snap_origin,
                                          snap_destination, [])
+            res.n_rows += _clear_vanished(conn, adapter, capture_id, cap, [])
             log.info("%s %s->%s 미운항(항공사 응답): %s",
                      adapter.carrier, origin, destination, e)
             continue
@@ -198,6 +216,7 @@ def collect_route(conn: sqlite3.Connection, adapter: CarrierAdapter, run_id: str
         # 3) 행 커밋.
         had_rows = True
         res.n_rows += _commit_rows(conn, capture_id, cap.captured_at, adapter, rows)
+        res.n_rows += _clear_vanished(conn, adapter, capture_id, cap, rows)
         res.n_priced += sum(1 for r in rows if r.amount is not None)
         _insert_route_snapshots(conn, capture_id, cap.captured_at, rows)
 
@@ -444,12 +463,13 @@ def reparse(conn: sqlite3.Connection, adapter: CarrierAdapter, run_id: str | Non
             rows = adapter.parse(cap)
         except NoFareError:
             stats["no_fare"] += 1
-            continue
+            rows = []
         except NoServiceError:
             stats["no_service"] += 1
-            continue
+            rows = []
         except ParseError:
             log.error("재파싱 실패: capture_id=%s", cap.capture_id)
             raise
         stats["rows"] += _commit_rows(conn, cap.capture_id, cap.captured_at, adapter, rows)
+        stats["rows"] += _clear_vanished(conn, adapter, cap.capture_id, cap, rows)
     return stats

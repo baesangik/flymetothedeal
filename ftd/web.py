@@ -199,7 +199,7 @@ SELECT
     c.content_type,
     c.body_bytes,
     c.body_sha256
-FROM price_obs_latest AS p
+FROM price_obs_on_sale AS p
 JOIN raw_capture AS c ON c.capture_id = p.capture_id
 WHERE p.origin = ? AND p.destination = ?
   AND (? IS NULL OR p.travel_date >= ?)
@@ -442,7 +442,7 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
     async def health() -> dict[str, Any]:
         try:
             with closing(_readonly_connection(app.state.db_path)) as conn:
-                price_count = conn.execute("SELECT count(*) FROM price_obs_latest").fetchone()[0]
+                price_count = conn.execute("SELECT count(*) FROM price_obs_on_sale").fetchone()[0]
                 airport_count = conn.execute("SELECT count(*) FROM airport").fetchone()[0]
         except (FileNotFoundError, sqlite3.Error) as exc:
             return {"ok": False, "database": str(app.state.db_path), "detail": str(exc)}
@@ -476,7 +476,7 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
                     """
                     SELECT a.*, count(DISTINCT p.obs_id) AS price_count
                     FROM airport AS a
-                    LEFT JOIN price_obs_latest AS p
+                    LEFT JOIN price_obs_on_sale AS p
                       ON p.origin = a.iata OR p.destination = a.iata
                     GROUP BY a.iata
                     ORDER BY a.country, a.name, a.iata
@@ -484,7 +484,7 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
                 ).fetchall()
                 routes = conn.execute(
                     """
-                    SELECT origin, destination FROM price_obs_latest
+                    SELECT origin, destination FROM price_obs_on_sale
                     UNION
                     SELECT origin, destination FROM fare_override_live
                     ORDER BY origin, destination
@@ -492,7 +492,7 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
                 ).fetchall()
                 carriers = conn.execute(
                     """
-                    SELECT carrier, count(*) AS price_count FROM price_obs_latest
+                    SELECT carrier, count(*) AS price_count FROM price_obs_on_sale
                     GROUP BY carrier ORDER BY carrier
                     """
                 ).fetchall()
@@ -559,7 +559,7 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
                     inbound = _segment(conn, d, o, date_from, date_to, limit)
                     latest_observed_at = conn.execute(
                         """
-                        SELECT max(observed_at) FROM price_obs_latest
+                        SELECT max(observed_at) FROM price_obs_on_sale
                         WHERE (origin = ? AND destination = ?)
                            OR (origin = ? AND destination = ?)
                         """,

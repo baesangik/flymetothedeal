@@ -95,7 +95,8 @@ trip_type, point_of_sale, currency, price_kind
   → `price_kind`(`calendar` / `availability`)가 없으면 뭉개진다
 
 자연키는 UNIQUE가 아니다. 같은 키를 매일 관측해 쌓는 게 목적이다. 최신 값만
-보려면 `price_obs_latest` 뷰를 쓴다.
+보려면 `price_obs_latest` 뷰를 쓴다. 화면과 여정 조합은 거기서 지금 안 파는 노선과
+수집에서 뺀 노선을 거른 `price_obs_on_sale`을 읽는다.
 
 `trip_type`은 `OW` / `RT_OUT` / `RT_IN` 3값이다. 진에어 왕복 달력은
 방향별 구성가격을 독립된 약 180일 배열로 준다. 따라서 calendar
@@ -299,7 +300,7 @@ cp systemd/flymetothedeal-airbusan.* ~/.config/systemd/user/ && systemctl --user
 | 상황 | 어댑터가 던지는 것 | 러너 |
 |---|---|---|
 | 항공사가 미운항을 **명시** | `NoServiceError` | `route_snapshot.is_operating=0`으로 기록하고 계속 |
-| 판매 운임 없음만 확인되고 운항 여부는 불명 | `NoFareError` | raw만 보존하고 가격/노선 관측 없이 계속 |
+| 판매 운임 없음만 확인되고 운항 여부는 불명 | `NoFareError` | raw를 보존하고, 전에 가격이 있던 날만 가격 없음으로 덮고 계속 |
 | 그 외 전부(구조를 못 찾음 포함) | `ParseError` | 중단 |
 
 정상 빈 응답이라는 근거도 없으면 `ParseError`다. 추가로 한 실행에서 미운항 판정 비율이
@@ -425,7 +426,7 @@ cp systemd/flymetothedeal-repair.service ~/.config/systemd/user/ && systemctl --
 
 ## 다구간 여정 조합
 
-`ftd/itinerary.py`는 수집하지 않는다. `price_obs_latest`와
+`ftd/itinerary.py`는 수집하지 않는다. `price_obs_on_sale`과
 `fare_override_live`에 이미 쌓인 관측만 읽어 여정을 조합한다. 규칙은 두 개다.
 
 1. **다음 구간은 앞 구간보다 먼저 출발할 수 없다.** 지금 가진 축은 날짜뿐이므로

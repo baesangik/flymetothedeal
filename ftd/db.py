@@ -266,6 +266,41 @@ def insert_price_obs(conn: sqlite3.Connection, capture_id: str, observed_at: str
     return len(rows)
 
 
+def vanished_fares(conn: sqlite3.Connection, cap: RawCapture,
+                   directions: list[tuple[str, str]],
+                   rows: list[PriceObs]) -> list[PriceObs]:
+    """``cap``이 물은 날 중 전에는 가격이 있었는데 이번 결과(``rows``)에 없는 것.
+
+    그대로 두면 지금 살 수 없는 옛 가격이 최신값으로 남으므로 ``amount=None`` 행으로
+    만들어 돌려준다. ``cap``보다 나중에 관측한 가격은 건드리지 않는다(재파싱).
+    """
+    seen = {(r.origin, r.destination, r.travel_date, r.trip_type) for r in rows}
+    trip_types = ("OW", "OW") if cap.req_trip_type == "OW" else ("RT_OUT", "RT_IN")
+    gone = []
+    for origin, destination in directions:
+        for row in conn.execute(
+            """
+            SELECT travel_date, trip_type, amount, observed_at, max(obs_id) FROM price_obs
+            WHERE carrier = ? AND origin = ? AND destination = ?
+              AND travel_date BETWEEN ? AND ? AND trip_type IN (?, ?)
+              AND point_of_sale = ? AND currency = ? AND price_kind = 'calendar'
+            GROUP BY travel_date, trip_type
+            """,
+            (cap.carrier, origin, destination, cap.req_date_from, cap.req_date_to,
+             *trip_types, cap.req_pos, cap.req_currency),
+        ):
+            if (row["amount"] is None or row["observed_at"] > cap.captured_at
+                    or (origin, destination, row["travel_date"], row["trip_type"]) in seen):
+                continue
+            gone.append(PriceObs(
+                carrier=cap.carrier, origin=origin, destination=destination,
+                travel_date=row["travel_date"], trip_type=row["trip_type"],
+                point_of_sale=cap.req_pos, currency=cap.req_currency,
+                price_kind="calendar", amount=None, extras={"absent_from_response": True},
+            ))
+    return gone
+
+
 # ---------------------------------------------------------------------------
 # 3층 마스터
 # ---------------------------------------------------------------------------
