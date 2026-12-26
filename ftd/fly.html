@@ -84,6 +84,7 @@
   .hist text.on { fill: var(--fg); font-weight: 700; }
   .hist .d { stroke: var(--p0); stroke-width: 1; opacity: .28; }
   .hist .d.on { stroke-width: 3; opacity: .85; }
+  .hist .sold { fill: #e0332b; font-weight: 700; paint-order: stroke; stroke: var(--bg); stroke-width: 3px; stroke-linejoin: round; }
   .hist .miss { fill: none; stroke: var(--fg); stroke-width: 2; }
   .hist .read { min-width: 140px; min-height: 1.4em; margin-left: auto; color: var(--mute); text-align: right; }
   .al { width: 16px; height: 16px; margin-right: 5px; vertical-align: -3px; outline: 1px solid var(--line); outline-offset: -1px; }
@@ -641,33 +642,33 @@ function chart(days, W) {
   // 몇백 원 출렁임이 널뛰기로 보이지 않게 세로 폭은 최소 2만원이다.
   const half = Math.max(10000, (Math.max(...a) - Math.min(...a)) / 2);
   const px = (i) => P + i / n * (W - 2 * P), py = (v) => T + 4 + (mid + half - v) / (2 * half) * (B - T - 12);
-  // 빠진 날은 선을 끊거나 꺾지 않고, 앞뒤 관측을 이은 선이 그날을 지나는 곳에 ×만 찍는다.
+  // 값이 없는 날(수집 못 함, 매진)은 앞뒤 가격을 이은 선이 그날을 지나는 높이에 표시한다. 한쪽에만 가격이 있으면 그 높이다.
   const cross = (i) => {
     let l = i, r = i;
-    while (days[l].missing) l--;
-    while (days[r].missing) r++;
-    const [from, to] = [days[l].amount, days[r].amount];
-    return from && to ? py(from + (to - from) * (i - l) / (r - l)) : B - 4;
+    while (l >= 0 && !days[l].amount) l--;
+    while (r <= n && !days[r].amount) r++;
+    if (l < 0 || r > n) return py(days[l < 0 ? r : l].amount);
+    return py(days[l].amount + (days[r].amount - days[l].amount) * (i - l) / (r - l));
   };
-  let path = "", pen = "M", grid = "", marks = "", labels = "";
+  const ys = days.map((d, i) => d.amount ? py(d.amount) : cross(i));
+  let line = "", grid = "", marks = "", labels = "", from = 0, sold = false;
   days.forEach((d, i) => {
-    const x = px(i), [, m, day] = d.day.split("-").map(Number);
+    const x = px(i), y = ys[i], [, m, day] = d.day.split("-").map(Number);
     grid += `<line class="d" data-i="${i}" data-x="${x}" x1="${x}" x2="${x}" y1="0" y2="${B + 6}"/>`;
     labels += `<text data-l="${i}" x="${i ? x : x - 4}" y="${H - 4}" text-anchor="middle">${!i || day === 1 ? `${m}/${day}` : day}</text>`;
-    if (d.missing) {
-      const y = cross(i);
-      marks += `<path class="miss" d="M${x - 4},${y - 4}l8,8m0,-8l-8,8"/>`;
-    } else if (d.amount) {
-      path += `${pen}${x},${py(d.amount)}`; pen = "L";
-      marks += `<circle cx="${x}" cy="${py(d.amount)}" r="4" fill="var(--p0)" stroke="var(--bg)" stroke-width="2"/>`;
-    } else {
-      pen = "M";
-      marks += `<text x="${x}" y="${B}" text-anchor="middle">매진</text>`;
+    sold ||= !d.amount && !d.missing;
+    // 가격에서 다음 가격까지가 한 구간이다. 그 사이에 매진이 있었으면 얇게 긋는다.
+    if (i && (d.amount || i === n)) {
+      line += `<path d="M${px(from)},${ys[from]}L${x},${y}" stroke="var(--p0)" stroke-width="${sold ? 1 : 2}" stroke-linecap="round"/>`;
     }
+    if (d.amount) { from = i; sold = false; }
+    marks += d.missing ? `<path class="miss" d="M${x - 4},${y - 4}l8,8m0,-8l-8,8"/>`
+      : d.amount ? `<circle cx="${x}" cy="${y}" r="4" fill="var(--p0)" stroke="var(--bg)" stroke-width="2"/>`
+      : `<text class="sold" x="${x}" y="${y + 4}" text-anchor="middle">매진</text>`;
   });
   const label = days.map((d) => `${fmt(d.day)} ${dayPrice(d)}`).join(", ");
   return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="날짜별 가격: ${label}">${grid}
-    <path d="${path}" fill="none" stroke="var(--p0)" stroke-width="2" stroke-linejoin="round"/>${marks}${labels}</svg>`;
+    ${line}${marks}${labels}</svg>`;
 }
 
 function toggleTrip(el) {
