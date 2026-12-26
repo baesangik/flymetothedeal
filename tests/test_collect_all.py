@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from ftd import collect_all
+from ftd.aerok_adapter import AeroKAdapter
 from ftd.airbusan_adapter import AirBusanAdapter
 from ftd.eastarjet_adapter import EastarJetAdapter
 from ftd.jejuair_adapter import JejuAirAdapter
@@ -23,6 +24,7 @@ def test_registry_contains_current_adapters():
         collect_all.AdapterSpec("피치항공", PeachAdapter, "RT", "KOR"),
         collect_all.AdapterSpec("에어부산", AirBusanAdapter, "RT", "KOR"),
         collect_all.AdapterSpec("집에어", ZipairAdapter, "RT", "KOR"),
+        collect_all.AdapterSpec("에어로케이", AeroKAdapter, "RT", "KOR"),
     )
 
 

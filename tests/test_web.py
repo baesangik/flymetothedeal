@@ -47,6 +47,7 @@ def test_carrier_names_include_registered_adapters():
         "MM": "피치항공",
         "BX": "에어부산",
         "ZG": "집에어",
+        "RF": "에어로케이",
     }
 
 
@@ -479,11 +480,12 @@ def test_airports_report_collected_carriers(web_client):
     ("jinair_layers_20261220.json", ["도쿄/나리타"]),
     ("airbusan_cities_20261226.json", ["도쿄(나리타)", "도쿄(하네다)", "삿포로(신치토세)"]),
     ("zipair_routes_20261227.json", ["도쿄"]),
+    ("aerok_routes_20261227.json", ["도쿄/나리타", "삿포로/신치토세"]),
     ("peach_routes_20261224.json", ["도쿄 (나리타)", "도쿄 (하네다)", "삿포로 (신치토세)"]),
 ])
 def test_city_name_drops_the_airport_in_every_carrier_notation(fixture, names):
     """항공사마다 표기가 달라 2026-12-26에 도쿄가 두 도시로 갈라졌다."""
-    text = (RAW / fixture).read_text(encoding="utf-8")
+    text = (RAW / fixture).read_text(encoding="utf-8").replace("\\/", "/")
     assert all(name in text for name in names)
     assert {web.city_name(name) for name in names} <= {"도쿄", "삿포로"}
 
