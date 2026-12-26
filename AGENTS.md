@@ -56,7 +56,7 @@
 | `ftd/web.py` / `ftd/fly.html` / `ftd/web.html` | 저장된 가격과 여정 조합을 읽기 전용으로 조회하는 FastAPI. `/`는 단순 최저가탐색 화면(`fly.html`, fly.kyabe.me), `/classic`은 상세 조회 화면(`web.html`) |
 | `tests/` | 단위·계약 테스트 |
 | `tests/fixtures/raw/` | 실제 응답을 저장한 테스트 fixture |
-| `systemd/` | 매일 자동 수집(04:00 `collect`)과 보강 수집(06:00 `catchup`, `collect-all --catch-up`: 오늘 관측 없는 노선만), 보강까지 실패했을 때만 도는 자동 수리(`repair`, `bin/self-repair`가 Claude Code를 하루 한 번 부름) 사용자 유닛 원본. `~/.config/systemd/user/`에 복사해 쓴다 |
+| `systemd/` | 매일 자동 수집(04:00 `collect`)과 보강 수집(06:00 `catchup`, `collect-all --catch-up`: 오늘 관측 없는 노선만), 에어부산 이어받기(10·14·18시 `airbusan`, 접속당 약 200번 한도 때문에 하루 다섯 번으로 나눔), 보강까지 실패했을 때만 도는 자동 수리(`repair`, `bin/self-repair`가 Claude Code를 하루 한 번 부름) 사용자 유닛 원본. `~/.config/systemd/user/`에 복사해 쓴다 |
 | `oracle/` / `bin/publish-db` | 공개 웹(fly.kyabe.me)은 오라클에서 DB 사본을 읽는다. 웹 코드를 고치면 `oracle/deploy.sh`로 배포하고, DB는 수집이 끝날 때 `flymetothedeal-publish.service`가 보낸다 |
 | `legacy/` | 구 fli/Google Flights 수집기와 그 테스트·픽스처. 참고용 보관이며 유지보수하지 않고, `pytest` 수집 대상도 아니다 |
 

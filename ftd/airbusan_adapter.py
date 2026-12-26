@@ -19,7 +19,10 @@
 * 요청 축을 되돌려 주는 ``param``까지 null인 빈 응답은 조회 결과가 아니다. 2026-12-26
   04시와 06시 실행 모두 노선 조사와 세금 표본을 합쳐 200번 부른 뒤부터 이것만 왔고,
   04시에 비었던 PUS<->FUK 12-26이 06시에는 정상이었다. 사이트의 요청 한도로 보인다.
-  운임 없음으로 읽지 않고 :class:`ParseError`로 중단하며, 그 노선은 더 묻지 않는다.
+  운임 없음으로 읽지 않고 :class:`ParseError`로 중단하며, 그 실행은 더 묻지 않는다.
+* 그래서 한 실행은 :data:`SESSION_CALLS`번까지만 부르고 정상 종료한다. 전체에 약
+  1,000번이 필요해 하루 다섯 번 실행하고(2026-12-26 사용자 결정), 보강 실행은 그날
+  아직 못 본 여행일만 이어서 묻는다. 다 못 채우면 오래 못 본 노선이 다음에 먼저 온다.
 """
 
 from __future__ import annotations
@@ -37,6 +40,7 @@ from playwright.sync_api import Error as PlaywrightError, Page
 
 from ftd.adapter import (
     AdapterError,
+    Observed,
     NoFareError,
     NonIntegerAmountError,
     ParseError,
@@ -57,6 +61,12 @@ DEFAULT_PROFILE = Path(__file__).resolve().parent.parent / "data" / "airbusan-br
 CALENDAR_DAYS = 180
 #: 한 노선 안에서 요청 사이에 쉬는 시간(초).
 REQUEST_PAUSE_S = 1.5
+#: 한 실행(Chrome 세션)에서 부르는 최대 횟수. 200번째까지 정상이었다.
+SESSION_CALLS = 198
+#: 노선 하나를 시작하는 데 필요한 최소 횟수: 여행일 1번 + 세금 표본 최대 2번.
+MIN_ROUTE_CALLS = 3
+#: 노선 순서를 정할 때 이보다 오래된 관측은 모두 같게 본다.
+MAX_STALE = timedelta(days=7)
 
 
 @dataclass(frozen=True)
@@ -273,12 +283,16 @@ class AirBusanAdapter(ChromeAdapter):
         self.calendar_days = calendar_days
         self.request_pause_s = request_pause_s
         self._cities: dict | None = None
+        self._calls = 0
+        self._pending: dict[tuple[str, str], list[date]] = {}
+        self._measured: dict[tuple[str, str], Surcharge] = {}
 
     def _ready_locator(self, page: Page):
         return page.locator("#container")
 
     def _call(self, page: Page, url: str, body: str | None = None) -> dict:
         """페이지 안에서 화면과 같은 XHR 형식으로 부르고 받은 바이트를 돌려준다."""
+        self._calls += 1
         result = page.evaluate(
             """async ({url, body, timeout}) => {
                 const abort = new AbortController();
@@ -319,19 +333,65 @@ class AirBusanAdapter(ChromeAdapter):
         self._airport_rows.update(airports)
         return routes
 
+    def _days(self, o: str, d: str, today: date) -> list[date]:
+        # 남은 운항일이 없어도 한 번은 물어서 "운임 없음"을 원본으로 남긴다.
+        return (travel_days(self._cities, o, d, today, self.calendar_days)
+                or [today + timedelta(days=30)])
+
+    def out_of_calls(self) -> bool:
+        """이 실행에서 노선을 더 시작할 수 없는지. 러너가 노선마다 묻는다."""
+        return SESSION_CALLS - self._calls < MIN_ROUTE_CALLS
+
+    def plan(self, routes: list[Route], observed: list[Observed],
+             since: str | None) -> list[Route]:
+        """이번에 물을 노선을 오래 못 본 순서로 돌려준다.
+
+        ``since``가 있으면 그 뒤에 본 여행일은 빼고, 남은 날이 없는 노선도 뺀다.
+        그 뒤에 잰 세금·유류 표본은 다시 쓴다(합계가 달라졌으면 parse가 중단한다).
+        """
+        now = datetime.now(ZoneInfo("UTC"))
+        oldest = (now - MAX_STALE).timestamp()
+        last: dict[tuple[str, str, str], str] = {}
+        for item in observed:
+            key = (item.origin, item.destination, item.travel_date)
+            last[key] = max(last.get(key, ""), item.captured_at)
+            fragment = urlsplit(item.request_url).fragment
+            if since is not None and item.captured_at >= since and fragment:
+                self._measured[item.origin, item.destination] = Surcharge(
+                    **{name: int(value) for name, value in parse_qsl(fragment)})
+
+        today = now.astimezone(ZoneInfo("Asia/Seoul")).date()
+        ranked = []
+        for route in routes:
+            o, d = route.origin, route.destination
+            seen = {day: last.get((o, d, day.isoformat()), "")
+                    for day in self._days(o, d, today)}
+            days = [day for day, at in seen.items() if since is None or at < since]
+            if not days:
+                continue
+            self._pending[o, d] = days
+            ages = [max(oldest, datetime.fromisoformat(seen[day]).timestamp())
+                    if seen[day] else oldest for day in days]
+            ranked.append((sum(ages) / len(ages), route))
+        return [route for _, route in sorted(ranked, key=lambda pair: pair[0])]
+
     def fetch(self, o: str, d: str, trip_type: str, pos: str) -> list[RawCapture]:
         require_supported(self, o, d, trip_type, pos, label=self.label)
         page = self._ensure_page()
         today = datetime.now(ZoneInfo("Asia/Seoul")).date()
-        # 남은 운항일이 없어도 한 번은 물어서 "운임 없음"을 원본으로 남긴다.
-        days = (travel_days(self._cities, o, d, today, self.calendar_days)
-                or [today + timedelta(days=30)])
+        days = self._pending.get((o, d)) or self._days(o, d, today)
 
         fetched: list[tuple[dict, dict]] = []
-        surcharge: Surcharge | None = None
+        cut = sold = False
+        surcharge = self._measured.get((o, d))
         out_day: date | None = None    # 가는 편 운임이 있던 첫날
         pair: tuple[date, date] | None = None   # 날짜가 다른 표본 후보
         for day in days:
+            # 세금 표본에 쓸 두 번은 남겨 둔다. 남은 날은 다음 실행이 잇는다.
+            reserve = 2 if surcharge is None else 0
+            if fetched and SESSION_CALLS - self._calls <= reserve:
+                cut = True
+                break
             time.sleep(self.request_pause_s)
             body = request_body(o, d, day)
             common = capture_fields(
@@ -342,6 +402,7 @@ class AirBusanAdapter(ChromeAdapter):
                 result = self._call(page, FARE_URL, body)
             except PlaywrightError as exc:
                 fetched.append((common, {"transport_error": f"{type(exc).__name__}: {exc}"}))
+                pair = None
                 break
             fetched.append((common, {
                 "http_status": result["status"], "content_type": result["type"],
@@ -350,19 +411,27 @@ class AirBusanAdapter(ChromeAdapter):
             if result["status"] != 200 or looks_like_challenge(
                 result["body"].decode("utf-8", "ignore")
             ) or _is_blank(result["body"]):
+                if _is_blank(result["body"]):
+                    self._calls = SESSION_CALLS   # 이 세션에서는 더 물어도 빈 응답이다
+                pair = None
                 break
             if surcharge is None:
                 out_sold, in_sold = self._sold(result["body"], o, d, day)
+                sold = sold or out_sold or in_sold
                 if out_sold and in_sold:
                     surcharge = self._measure(page, o, d, day, day, result["body"])
                 if out_sold and out_day is None:
                     out_day = day
                 if in_sold and out_day is not None and pair is None:
                     pair = (out_day, day)
-        else:
-            # 양방향이 다 팔리는 날이 없으면 가는 날과 오는 날을 달리해 한 번 더 잰다.
-            if surcharge is None and pair is not None:
-                surcharge = self._measure(page, o, d, *pair)
+        # 양방향이 다 팔리는 날이 없으면 가는 날과 오는 날을 달리해 한 번 더 잰다.
+        if surcharge is None and pair is not None:
+            surcharge = self._measure(page, o, d, *pair)
+        if cut and sold and surcharge is None:
+            # 표본을 잴 날에 닿기 전에 횟수가 끝났다. 총액을 만들 수 없는 앞쪽 몇 건은
+            # 실패로 남기지 않고 다음 실행이 처음부터 다시 묻는다.
+            self._calls = SESSION_CALLS
+            return []
 
         # '#' 뒤는 전송되지 않는다. 재파싱할 수 있게 표본을 원본 옆에 남긴다.
         url = FARE_URL if surcharge is None else f"{FARE_URL}#{urlencode(vars(surcharge))}"

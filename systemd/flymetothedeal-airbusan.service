@@ -1,0 +1,17 @@
+# 에어부산 이어받기. 한 번 접속해 약 200번까지만 조회할 수 있어, 04:00 정기와 06:00 보강
+# 뒤에 하루 세 번 더 돌며 오늘(KST) 아직 못 본 여행일만 잇는다. 하루 모두 다섯 번이다.
+# 설치: cp systemd/flymetothedeal-airbusan.* ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now flymetothedeal-airbusan.timer
+[Unit]
+Description=flymetothedeal 에어부산 이어받기 수집
+After=graphical-session.target
+# 앞선 수집이나 수리가 돌고 있으면 끝난 뒤에 시작한다(수집 락은 겹치면 바로 실패한다).
+After=flymetothedeal-collect.service flymetothedeal-catchup.service flymetothedeal-repair.service
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h/Desktop/flymetothedeal
+ExecStart=%h/Desktop/flymetothedeal/bin/collect-all --catch-up --carrier 에어부산
+ExecStopPost=/bin/sh -c '[ "$SERVICE_RESULT" = success ] || notify-send --urgency=critical "Fly Me to the Deal" "에어부산 이어받기 수집이 실패했습니다. journalctl --user -u flymetothedeal-airbusan"'
+Nice=10
+TimeoutStartSec=1h

@@ -6,11 +6,11 @@
 import json
 from datetime import date
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode
 
 import pytest
 
-from ftd import runner
+from ftd import db, runner
 from ftd.adapter import (
     BotChallengeError,
     NoFareError,
@@ -237,3 +237,94 @@ def test_surcharge_can_be_measured_across_different_days():
     adapter = Saved(profile_dir=None, request_pause_s=0)
     assert adapter._measure(None, "PUS", "FUK", date(2027, 2, 10),
                             date(2027, 2, 20)) == PUSFUK
+
+
+class _Days(AirBusanAdapter):
+    """여행일마다 저장된 실제 응답을 주고 요청 횟수를 센다."""
+
+    names = {
+        ("FUK", "2027-02-13"): "pusfuk_rt_20270213",
+        ("FUK", "2026-12-27"): "pusfuk_rt_20261227_noreturn",
+        ("FUK", "2027-02-19"): "pusfuk_rt_20270219_blank",
+        ("KMI", "2027-03-03"): "puskmi_rt_20270303_empty",
+    }
+
+    def __init__(self):
+        super().__init__(profile_dir=None, request_pause_s=0)
+        self.asked = []
+
+    def _ensure_page(self):
+        return None
+
+    def _call(self, page, url, body=None):
+        if body is None:   # 노선 조사는 세지 않는다
+            return {"status": 200, "type": "text/plain",
+                    "body": (RAW / "airbusan_cities_20261226.json").read_bytes()}
+        self._calls += 1
+        query = dict(parse_qsl(body))
+        self.asked.append((query["arrCity1"], query["depDate1"]))
+        return {"status": 200, "type": "text/plain",
+                "body": (RAW / f"airbusan_{self.names[self.asked[-1]]}.json").read_bytes()}
+
+    def _measure(self, *args):
+        self._calls += 1
+        return PUSFUK
+
+
+def _collect_days(conn, monkeypatch, days, since=None, calls=3):
+    monkeypatch.setattr("ftd.airbusan_adapter.SESSION_CALLS", calls)
+    monkeypatch.setattr(
+        "ftd.airbusan_adapter.travel_days",
+        lambda cities, o, d, *args: [date.fromisoformat(day) for day in days[d]])
+    adapter = _Days()
+    summary = runner.collect(conn, adapter, routes=[Route("BX", "PUS", d) for d in days],
+                             trip_type="RT", spacing=0, skip_observed_since=since)
+    return adapter, summary
+
+
+def test_next_run_asks_only_days_not_seen_since(conn, monkeypatch):
+    days = {"FUK": ["2027-02-13", "2026-12-27", "2027-02-19"]}
+    since = "2000-01-01T00:00:00Z"
+    first, summary = _collect_days(conn, monkeypatch, days, since)
+    assert first.asked == [("FUK", "2027-02-13"), ("FUK", "2026-12-27")]
+    assert (summary["failed"], summary["rows"]) == (0, 4)
+
+    # 이어받은 실행은 남은 날만 묻고, 앞 실행이 잰 표본을 다시 쓴다.
+    second, summary = _collect_days(conn, monkeypatch, days, since)
+    assert second.asked == [("FUK", "2027-02-19")]
+    assert second._measured == {("PUS", "FUK"): PUSFUK}
+    # 빈 응답은 본 것으로 치지 않는다.
+    assert summary["failed"] == 1
+    third, _ = _collect_days(conn, monkeypatch, days, since)
+    assert third.asked == [("FUK", "2027-02-19")]
+    # 보강이 아니면 처음부터 다시 묻고 표본도 새로 잰다.
+    full, _ = _collect_days(conn, monkeypatch, days)
+    assert full.asked[0] == ("FUK", "2027-02-13")
+    assert full._measured == {}
+
+
+def test_no_fare_days_are_remembered_and_finished_routes_skipped(conn, monkeypatch):
+    db.upsert_airports(conn, [{"iata": "KMI"}])
+    days = {"KMI": ["2027-03-03"]}
+    since = "2000-01-01T00:00:00Z"
+    _collect_days(conn, monkeypatch, days, since)
+    again, summary = _collect_days(conn, monkeypatch, days, since)
+    assert again.asked == []
+    assert (summary["routes"], summary["skipped_done"]) == (0, 1)
+
+
+def test_blank_reply_defers_the_other_routes_and_they_go_first_next(conn, monkeypatch):
+    db.upsert_airports(conn, [{"iata": "KMI"}])
+    days = {"FUK": ["2027-02-13", "2027-02-19"], "KMI": ["2027-03-03"]}
+    first, summary = _collect_days(conn, monkeypatch, days, calls=9)
+    assert first.asked == [("FUK", "2027-02-13"), ("FUK", "2027-02-19")]
+    assert (summary["failed"], summary["deferred"]) == (1, 1)
+    second, _ = _collect_days(conn, monkeypatch, days, calls=9)
+    assert second.asked[0] == ("KMI", "2027-03-03")
+
+
+def test_running_out_before_the_surcharge_sample_is_deferred_not_failed(conn, monkeypatch):
+    days = {"FUK": ["2026-12-27", "2027-02-13"]}
+    adapter, summary = _collect_days(conn, monkeypatch, days)
+    assert adapter.asked == [("FUK", "2026-12-27")]
+    assert (summary["failed"], summary["deferred"], summary["captures"]) == (0, 1, 0)

@@ -205,6 +205,17 @@ def _row_to_capture(row: sqlite3.Row) -> RawCapture:
     )
 
 
+def captures_since(conn: sqlite3.Connection, carrier: str, since: str):
+    """``since`` 이후 본문을 받은 원본의 요청 축과 가격 행 유무. 본문은 읽지 않는다."""
+    rows = conn.execute(
+        "SELECT capture_id, req_origin, req_destination, req_date_from, captured_at, "
+        "request_url, capture_id IN (SELECT capture_id FROM price_obs "
+        "WHERE carrier = ? AND observed_at >= ?) AS has_rows "
+        "FROM raw_capture WHERE carrier = ? AND captured_at >= ? AND body_gzip IS NOT NULL "
+        "ORDER BY captured_at", (carrier, since, carrier, since))
+    return [(row, bool(row["has_rows"])) for row in rows]
+
+
 def iter_captures(conn: sqlite3.Connection, carrier: str | None = None,
                   run_id: str | None = None, endpoint: str | None = None):
     """저장된 원본을 순회한다. 파서를 고친 뒤 전체 재파싱할 때 쓴다."""

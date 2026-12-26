@@ -1,0 +1,11 @@
+# 매일 10시, 14시, 18시. 꺼져 있다 켜지면 놓친 회차를 한 번만 돌린다.
+[Unit]
+Description=flymetothedeal 에어부산 이어받기 타이머
+
+[Timer]
+OnCalendar=*-*-* 10,14,18:00:00
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -18,6 +18,7 @@ import sqlite3
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 
 from ftd import db
 from ftd.adapter import (
@@ -26,6 +27,7 @@ from ftd.adapter import (
     CarrierAdapter,
     NoFareError,
     NoServiceError,
+    Observed,
     ParseError,
     RawCapture,
     Route,
@@ -47,6 +49,9 @@ NO_SERVICE_MIN_SAMPLE = 5
 #: 떨어지면 중단한다. 노선이 한꺼번에 반 넘게 없어지는 건 단항이 아니라 화면
 #: 구조가 바뀌어 우리가 못 읽은 것일 가능성이 높다.
 MIN_OFFER_RATIO = 0.5
+
+#: ``plan``이 있는 어댑터에 돌려주는 과거 관측의 범위.
+PLAN_HISTORY = timedelta(days=7)
 
 class NoServiceCanary(RuntimeError):
     """미운항 판정이 너무 많다. 수집을 중단한다."""
@@ -261,6 +266,27 @@ def record_route_offer(conn: sqlite3.Connection, run_id: str, carrier: str,
     db.insert_route_offer(conn, run_id, utc_now(), carrier, discovery.offered, excluded)
 
 
+def observed_requests(conn: sqlite3.Connection, adapter: CarrierAdapter,
+                      since: str) -> list[Observed]:
+    """``since`` 이후 결과를 받은 요청들. 읽지 못한 응답은 뺀다.
+
+    운임 없음은 가격 행이 없으므로, 행이 없는 원본만 다시 파싱해 가른다.
+    """
+    observed = []
+    for cap, has_rows in db.captures_since(conn, adapter.carrier, since):
+        if not has_rows:
+            try:
+                adapter.parse(db.load_capture(conn, cap["capture_id"]))
+            except (NoFareError, NoServiceError):
+                pass
+            except AdapterError:
+                continue
+        observed.append(Observed(cap["req_origin"], cap["req_destination"],
+                                 cap["req_date_from"], cap["captured_at"],
+                                 cap["request_url"]))
+    return observed
+
+
 def collect(conn: sqlite3.Connection, adapter: CarrierAdapter, routes=None,
             trip_type: str = "OW", pos: str = "KOR",
             spacing: float = REQUEST_SPACING_S,
@@ -278,7 +304,15 @@ def collect(conn: sqlite3.Connection, adapter: CarrierAdapter, routes=None,
         discovery = discover_routes(conn, adapter)
     routes, routes_from = discovery.routes, discovery.source
     skipped_done = 0
-    if skip_observed_since is not None:
+    plan = getattr(adapter, "plan", None)
+    if plan is not None:
+        # 노선 하나가 여러 실행에 걸치므로 노선 단위로 건너뛰지 않는다.
+        history = (datetime.now(timezone.utc) - PLAN_HISTORY).strftime("%Y-%m-%dT%H:%M:%SZ")
+        pending = plan(routes, observed_requests(conn, adapter, history),
+                       skip_observed_since)
+        skipped_done = len(routes) - len(pending)
+        routes = pending
+    elif skip_observed_since is not None:
         done = db.routes_observed_since(conn, adapter.carrier, skip_observed_since)
         pending = [r for r in routes if (r.origin, r.destination) not in done]
         skipped_done = len(routes) - len(pending)
@@ -324,9 +358,16 @@ def collect(conn: sqlite3.Connection, adapter: CarrierAdapter, routes=None,
                "routes_added": discovery.added, "routes_removed": discovery.removed,
                "ok": 0, "no_fare": 0, "no_service": 0,
                "no_body": 0, "failed": 0, "no_fare_captures": 0,
-               "captures": 0, "rows": 0, "aborted": False, "failed_routes": []}
+               "captures": 0, "rows": 0, "aborted": False, "failed_routes": [],
+               "deferred": 0}
 
+    out_of_calls = getattr(adapter, "out_of_calls", None)
     for i, route in enumerate(routes):
+        if out_of_calls is not None and out_of_calls():
+            summary["deferred"] = len(routes) - i
+            log.info("%s 이번 실행의 요청 횟수를 다 썼다. 남은 %d개 노선은 다음 실행에서 "
+                     "잇는다", adapter.carrier, summary["deferred"])
+            break
         try:
             res = collect_route(conn, adapter, run_id, route.origin, route.destination,
                                 trip_type, pos)
@@ -346,6 +387,11 @@ def collect(conn: sqlite3.Connection, adapter: CarrierAdapter, routes=None,
             summary["failed_routes"].append(
                 f"{route.origin}->{route.destination}: {res.error}"
             )
+
+        if (res.status == "OK" and not res.capture_ids
+                and out_of_calls is not None and out_of_calls()):
+            summary["deferred"] = len(routes) - i
+            break
 
         summary["captures"] += len(res.capture_ids)
         summary["rows"] += res.n_rows

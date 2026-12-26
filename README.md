@@ -227,7 +227,17 @@ capture의 `req_date_from`/`req_date_to`는 루프가 정한 값이 아니라 �
 `AirBusanAdapter`는 예약 화면의 `POST /web/bookingApi/flightsAvail`을 당일 왕복으로
 여행일마다 한 번 부른다(한 응답에 양방향). 국제선은 한 달치 최저가를 주는 API가
 없다. 요청할 날은 `bookingCity`의 운항일 비트맵으로 줄이고, 마지막 운항일(2026-12-26
-기준 2027-03-27)에서 끝낸다. 전체 16개 노선에 약 1,000건, 30분쯤 걸린다.
+기준 2027-03-27)에서 끝낸다. 전체 16개 노선에 약 1,000건이 필요하다.
+
+한 번 접속해 200번 부르면 그 뒤로는 빈 응답만 온다(2026-12-26 세 번 실행에서 확인).
+그래서 한 실행은 198번에서 정상 종료하고, 하루 다섯 번(04시 정기, 06시 보강,
+10·14·18시 `flymetothedeal-airbusan.timer`) 돌며 그날 아직 못 본 여행일만 잇는다.
+하루에 다 못 채우면 오래 못 본 노선을 다음 날 먼저 묻는다. 남긴 노선 수는 실행 요약의
+`deferred`이고 실패로 치지 않는다. 횟수가 남았는데 빈 응답이 오면 실패다.
+
+```bash
+cp systemd/flymetothedeal-airbusan.* ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now flymetothedeal-airbusan.timer
+```
 
 방향별 운임은 상대편 날짜나 편도 여부와 무관하게 같아서 `calendar` 행으로 남긴다.
 `amount`는 `운임 + 세금 + 유류할증료`이고 `extras`의 `fareAmount`/`taxAmount`/

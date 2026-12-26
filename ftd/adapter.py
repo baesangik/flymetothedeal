@@ -331,6 +331,17 @@ class PriceObs:
         return json.dumps(self.extras, ensure_ascii=False, sort_keys=True) if self.extras else None
 
 
+@dataclass(frozen=True)
+class Observed:
+    """이미 결과를 받은 요청 하나. 이어받는 어댑터의 ``plan``이 읽는다."""
+
+    origin: str
+    destination: str
+    travel_date: str      # 요청한 첫 여행일
+    captured_at: str
+    request_url: str
+
+
 @runtime_checkable
 class CarrierAdapter(Protocol):
     """항공사 1개를 수집하는 방법.
@@ -370,6 +381,11 @@ class CarrierAdapter(Protocol):
     # ``offered_routes() -> list[Route]``
     #     항공사 예약 화면/API가 지금 파는 한국→일본 왕복 노선 전체(제외 전).
     #     러너가 ``route_offer``에 기록하고 직전 조사와 비교한다.
+    #
+    # ``plan(routes, observed, since) -> list[Route]`` / ``out_of_calls() -> bool``
+    #     한 실행에 다 못 묻는 항공사(에어부산)가 둘 다 구현한다. ``plan``은 최근
+    #     관측을 보고 이번에 물을 노선을 순서대로 고르고, ``out_of_calls``가 참이면
+    #     러너는 남은 노선을 실패가 아니라 다음 실행 몫(``deferred``)으로 남긴다.
     #
     # ``capture_directions(cap) -> list[tuple[str, str]]``
     #     이 capture 1건이 실제로 덮는 구간 방향. 러너는 :class:`NoServiceError`
