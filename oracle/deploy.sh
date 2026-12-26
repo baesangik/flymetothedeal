@@ -9,7 +9,7 @@ tunnel_json=$HOME/.cloudflared/1be4f315-f319-4fd0-aff0-b22a835c1a37.json
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/ftd"
-cp ftd/{__init__,adapter,db,itinerary,rail,web}.py ftd/{fly,web}.html ftd/rail.toml "$stage/ftd/"
+cp ftd/{__init__,adapter,db,history,itinerary,rail,web}.py ftd/{fly,web}.html ftd/rail.toml "$stage/ftd/"
 # 오라클(ARM)에는 pip가 없어서 여기서 그쪽 휠을 받아 보낸다
 uv pip install -q --target "$stage/lib" --python-version 3.12 \
     --python-platform aarch64-unknown-linux-gnu --only-binary :all: -r oracle/requirements.txt

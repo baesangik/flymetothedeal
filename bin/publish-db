@@ -17,6 +17,13 @@ if dst.execute("PRAGMA quick_check").fetchone()[0] != "ok":
     sys.exit("사본이 깨졌다. 보내지 않는다")
 if not dst.execute("SELECT EXISTS (SELECT 1 FROM price_obs)").fetchone()[0]:
     sys.exit("사본에 가격이 없다. 보내지 않는다")
+try:
+    from ftd import history
+    history.write_odds(dst)  # 사본에만 적는다. 못 적어도 가격은 보낸다
+except Exception as exc:
+    dst.rollback()
+    print(f"3일 뒤 확률을 계산하지 못했다: {exc!r}", file=sys.stderr)
+dst.close()
 PY
 chmod 644 "$tmp/ftd.db"
 rsync -tpz --timeout=60 "$tmp/ftd.db" oracle:/var/lib/ftd/ftd.db

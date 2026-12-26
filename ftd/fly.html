@@ -71,6 +71,17 @@
   .rail { padding: 2px 8px; background: var(--rail-bg); color: var(--rail); font-size: 14px; }
   .rail svg { width: 22px; height: 11px; margin-right: 6px; vertical-align: -1px; }
   .it .est { grid-column: 1 / -1; text-align: right; font-size: 17px; font-weight: 300; font-variant-numeric: tabular-nums; }
+  /* 어제가 더 쌌으면 가격 아래에 작게. 누르면 나오는 가격 흐름은 지도·달력 아래 한 줄을 다 쓴다. */
+  .y { text-align: right; color: var(--mute); font-size: 13px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .it .s.half { grid-column: 1; }
+  .it .y.full { grid-column: 1 / -1; }
+  .hist { grid-column: 1 / -1; padding: 12px; border-top: 1px solid var(--line); background: var(--bg);
+    font-size: 13px; font-variant-numeric: tabular-nums; }
+  .hist:empty { display: none; }
+  .hist > div { display: flex; flex-wrap: wrap; gap: 2px 8px; }
+  .hist svg { display: block; width: 100%; height: 84px; margin: 6px 0; touch-action: pan-y; }
+  .hist text { font-size: 11px; fill: var(--mute); }
+  .hist .read { margin-left: auto; color: var(--mute); }
   .al { width: 16px; height: 16px; margin-right: 5px; vertical-align: -3px; outline: 1px solid var(--line); outline-offset: -1px; }
   .other-h { padding: 9px 12px; border-bottom: 1px solid var(--line); font-size: 13px; font-weight: 700; }
   .save { grid-column: 1 / -1; text-align: right; color: var(--rail); font-size: 13px; }
@@ -94,7 +105,7 @@
   .leg { fill: none; stroke-width: 2.5; stroke-linecap: round; }
   .plan { display: flex; flex-direction: column; justify-content: center; min-width: 0; padding: 12px 10px;
     border-left: 1px solid var(--line); background: var(--bg); }
-  .plan:only-child { grid-column: 1 / -1; border-left: 0; }
+  .plan:first-child { grid-column: 1 / -1; border-left: 0; }
   .plan h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; text-align: center; }
   .week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); text-align: center; font-size: 13px;
     font-variant-numeric: tabular-nums; }
@@ -402,9 +413,10 @@ function item(x, title) {
   const price = `<span class="p">${won(x.total_amount)}</span>`;
   const sum = x.rail ? `<span class="sum">${price}<span>+</span><span class="rail"><svg role="img" aria-label="${x.rail.kind}"><use href="#rail-${x.rail.kind === "신칸센" ? "fast" : "local"}"/></svg>약 ${won(x.rail.amount)} / ${hours(x.rail.minutes)}</span></span>
     <span class="est">= ${wonAbout(x.estimate_amount)}</span>` : "";
+  const was = x.yesterday_amount ? `<span class="y${sum ? " full" : ""}">어제 ${sum ? "항공권 " : ""}${won(x.yesterday_amount)}</span>` : "";
   const save = x.saving_amount ? `<span class="save">같은 날 직행 ${won(x.direct_amount)}보다 약 ${wonAbout(x.saving_amount)} 쌈</span>` : "";
   return `<div class="it"><span${sum ? ' style="grid-column:1/-1"' : ""}>${title ? `<b>${title}</b> ${route}` : when}</span>${sum ? "" : price}
-    <span class="s">${title ? `${when} · ${info}` : `${info} · ${path}`}</span>${legs}${tie}${sum}${save}</div>`;
+    <span class="s${was && !sum ? " half" : ""}">${title ? `${when} · ${info}` : `${info} · ${path}`}</span>${sum ? "" : was}${legs}${tie}${sum}${was && sum ? was : ""}${save}</div>`;
 }
 
 // 다구간 제목은 "들어가는 도시 → 나오는 도시". 같은 도시면(도쿄 두 공항) 그냥 그 도시다. 공항은 코드로만 보인다.
@@ -565,13 +577,69 @@ function tripDays(x) {
   return `<div class="plan"><h3>${title}</h3><div class="week">${html}</div></div>`;
 }
 
+// ── 가격 흐름 ── 최근 2주 총액 그래프와 "3일 기다리면". 곁다리라서 못 받으면 조용히 빠진다.
+async function loadHistory(x, box) {
+  let j;
+  try {
+    const r = await fetch("/api/history?obs=" + x.obs_ids.join(","));
+    if (!r.ok) return;
+    j = await r.json();
+  } catch { return; }
+  if (!box.isConnected) return;
+  const days = j.days, priced = days.filter((d) => d.amount), o = j.odds;
+  let html = "";
+  if (days.length > 1 && priced.length) {
+    const low = Math.min(...priced.map((d) => d.amount)), over = x.total_amount - low;
+    const span = (new Date(days.at(-1).day) - new Date(days[0].day)) / 864e5 + 1;
+    const since = span >= j.window_days - 1 ? "최근 2주" : `${fmt(days[0].day)}부터`;
+    html = `<div><span>${since} ${x.rail ? "항공권 " : ""}최저 ${won(low)} · ${over > 0 ? `지금은 ${won(over)} 비쌈` : "지금이 최저"}</span><span class="read"></span></div>${chart(days, box.parentElement.clientWidth - 24)}`;
+  }
+  if (o) {
+    const who = `${o.carrier ? result.carriers[o.carrier] : "전체 항공사"} 왕복, 출발 ${o.days_from}일${o.days_to > 999 ? " 이상" : `~${o.days_to}일`} 전 기준. 1만원 넘게 움직여야 비싸짐·싸짐으로 침`;
+    html += `<div title="${who}"><span>${j.wait_days}일 뒤 확률:</span><span>매진 ${o.gone}</span><span>비싸짐 ${o.dearer}</span><span>그대로 ${o.same}</span><span>싸짐 ${o.cheaper} (%)</span></div>`;
+  }
+  box.innerHTML = html;
+  const svg = box.querySelector("svg"), read = box.querySelector(".read");
+  if (!svg) return;
+  // 가까운 날에 달라붙는다. 손을 떼면 지워진다.
+  const dots = [...svg.querySelectorAll("[data-i]")];
+  svg.onpointermove = svg.onpointerdown = (e) => {
+    const at = e.clientX - svg.getBoundingClientRect().left;
+    const near = dots.reduce((a, b) => Math.abs(b.dataset.x - at) < Math.abs(a.dataset.x - at) ? b : a);
+    const d = days[near.dataset.i], line = svg.querySelector(".cross");
+    line.setAttribute("x1", near.dataset.x); line.setAttribute("x2", near.dataset.x); line.style.display = "";
+    read.textContent = `${fmt(d.day)} ${d.amount ? won(d.amount) : "매진"}`;
+  };
+  svg.onpointerleave = () => { read.textContent = ""; svg.querySelector(".cross").style.display = "none"; };
+}
+
+function chart(days, W) {
+  const H = 84, T = 8, B = 62, at = (d) => new Date(d.day).getTime(), t0 = at(days[0]), t1 = at(days.at(-1));
+  const a = days.filter((d) => d.amount).map((d) => d.amount), mid = (Math.min(...a) + Math.max(...a)) / 2;
+  // 몇백 원 출렁임이 널뛰기로 보이지 않게 세로 폭은 최소 2만원이다.
+  const half = Math.max(10000, (Math.max(...a) - Math.min(...a)) / 2);
+  const px = (d) => 6 + (at(d) - t0) / (t1 - t0) * (W - 12), py = (n) => T + (mid + half - n) / (2 * half) * (B - T);
+  let path = "", pen = "M";
+  for (const d of days) { if (!d.amount) { pen = "M"; continue; } path += `${pen}${px(d)},${py(d.amount)}`; pen = "L"; }
+  const dots = days.map((d, i) => {
+    const x = px(d), on = `data-i="${i}" data-x="${x}"`;
+    return d.amount ? `<circle ${on} cx="${x}" cy="${py(d.amount)}" r="4" fill="var(--p0)" stroke="var(--bg)" stroke-width="2"/>`
+      : `<text ${on} x="${x}" y="${B}" text-anchor="${i ? i === days.length - 1 ? "end" : "middle" : "start"}">매진</text>`;
+  }).join("");
+  const label = days.map((d) => `${fmt(d.day)} ${d.amount ? won(d.amount) : "매진"}`).join(", ");
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="날짜별 가격: ${label}">
+    <line class="cross" y1="0" y2="${B + 4}" stroke="var(--mute)" style="display:none"/>
+    <path d="${path}" fill="none" stroke="var(--p0)" stroke-width="2" stroke-linejoin="round"/>${dots}
+    <text x="0" y="${H - 3}">${fmt(days[0].day)}</text><text x="${W}" y="${H - 3}" text-anchor="end">${fmt(days.at(-1).day)}</text></svg>`;
+}
+
 function toggleTrip(el) {
   const open = el.getAttribute("aria-expanded") === "true";
   document.querySelectorAll(".ov").forEach((o) => { o.previousElementSibling.setAttribute("aria-expanded", false); o.remove(); });
   if (open) return;
   const x = tapped[el.dataset.x], ov = document.createElement("div");
-  ov.className = "ov"; ov.innerHTML = tripMap(x) + tripDays(x);
-  el.after(ov); el.setAttribute("aria-expanded", true);
+  ov.className = "ov"; ov.innerHTML = tripMap(x) + tripDays(x) + '<div class="hist"></div>';
+  el.after(ov); loadHistory(x, ov.lastElementChild); el.setAttribute("aria-expanded", true);
   const map = ov.querySelector(".map");
   // 처음엔 다 그려진 채로 두고, 올릴 때마다 처음부터 다시 그린다. 누름은 재생 중이면 끊지 않는다.
   if (map) {

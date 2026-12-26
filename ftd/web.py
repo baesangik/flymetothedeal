@@ -21,7 +21,7 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
 
-from ftd import db, itinerary, rail
+from ftd import db, history, itinerary, rail
 
 INDEX_HTML = Path(__file__).with_name("fly.html")
 CLASSIC_HTML = Path(__file__).with_name("web.html")
@@ -429,6 +429,14 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
             print(f"엔 환율을 받지 못했습니다: {exc!r}", file=sys.stderr)
             app.state.rate = (now + RATE_RETRY_S, rate)
         return app.state.rate[1]
+
+    def add_yesterday(rows: list[dict[str, Any]]) -> None:
+        """어제가 더 쌌던 일정에 어제 가격을 붙인다. 덤이라 못 읽으면 빠지기만 한다."""
+        try:
+            with closing(_readonly_connection(app.state.db_path)) as conn:
+                history.add_yesterday(conn, rows, history.today_kst())
+        except (FileNotFoundError, sqlite3.Error) as exc:
+            print(f"어제 가격을 읽지 못했습니다: {exc!r}", file=sys.stderr)
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     async def index() -> str:
@@ -1084,7 +1092,7 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
             }
 
         observed = [fare.observed_at for fare in fares if fare.observed_at]
-        return {
+        result = {
             "destinations": [
                 {
                     "airport": _airport(airport_rows[visits[0]], visits[0]),
@@ -1118,6 +1126,33 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
             "carrier_names": CARRIER_NAMES,
             "latest_observed_at": max(observed) if observed else None,
         }
+        add_yesterday([row for d in result["destinations"] for row in d["journeys"]])
+        return result
+
+    @app.get("/api/history")
+    def price_history(
+        obs: Annotated[str, Query(pattern=r"^\d{1,12},\d{1,12}$",
+                                  description="일정의 obs_ids(가는 편,오는 편)")],
+    ) -> dict[str, Any]:
+        """왕복 한 건의 최근 날짜별 총액과, 비슷한 표가 3일 뒤 어떻게 됐는지의 백분율."""
+        ids, today = [int(i) for i in obs.split(",")], history.today_kst()
+        try:
+            with closing(_readonly_connection(app.state.db_path)) as conn:
+                legs = [conn.execute("SELECT carrier, travel_date FROM price_obs WHERE obs_id = ?",
+                                     (i,)).fetchone() for i in ids]
+                if not all(legs):
+                    raise HTTPException(status_code=404, detail="없는 관측입니다.")
+                return {
+                    "days": history.price_days(conn, ids, today),
+                    "window_days": history.HISTORY_DAYS,
+                    "wait_days": history.WAIT_DAYS,
+                    "odds": history.odds(conn, legs[0]["carrier"],
+                                         date.fromisoformat(legs[0]["travel_date"]), today),
+                }
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=503, detail="가격 DB가 아직 없습니다.") from exc
+        except sqlite3.Error as exc:
+            raise HTTPException(status_code=503, detail=f"가격 DB를 읽을 수 없습니다: {exc}") from exc
 
     @app.get("/api/detours")
     def detours(
@@ -1216,6 +1251,7 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
             rows += [row(city, codes, value) for value in itinerary.find_detours(
                 fares, homes, ground, min_nights=min_nights, max_nights=max_nights,
                 weekend_only=weekend, touch=touch, outside=outside)]
+        add_yesterday(rows)
         return {"detours": rows, "rate": {"krw_per_jpy": rate.krw_per_jpy, "day": rate.day}}
 
     return app
