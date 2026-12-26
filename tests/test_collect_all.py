@@ -11,6 +11,7 @@ from ftd.jejuair_adapter import JejuAirAdapter
 from ftd.jinair_adapter import JinAirAdapter
 from ftd.peach_adapter import PeachAdapter
 from ftd.trinity_adapter import TrinityAirwaysAdapter
+from ftd.zipair_adapter import ZipairAdapter
 
 
 def test_registry_contains_current_adapters():
@@ -21,6 +22,7 @@ def test_registry_contains_current_adapters():
         collect_all.AdapterSpec("이스타항공", EastarJetAdapter, "RT", "KOR"),
         collect_all.AdapterSpec("피치항공", PeachAdapter, "RT", "KOR"),
         collect_all.AdapterSpec("에어부산", AirBusanAdapter, "RT", "KOR"),
+        collect_all.AdapterSpec("집에어", ZipairAdapter, "RT", "KOR"),
     )
 
 

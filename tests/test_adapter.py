@@ -104,7 +104,7 @@ def test_repository_policy_excludes_jeju_departures_for_jeju_air():
     assert not policy.excludes(Route("7C", "ICN", "KIX"))
 
 
-@pytest.mark.parametrize("carrier", ["LJ", "7C", "TW", "ZE", "MM"])
+@pytest.mark.parametrize("carrier", ["LJ", "7C", "TW", "ZE", "MM", "BX", "ZG"])
 def test_repository_policy_has_every_collected_carrier(carrier):
     assert load_route_policy(carrier).carrier == carrier
 

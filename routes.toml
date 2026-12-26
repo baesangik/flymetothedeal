@@ -24,3 +24,5 @@ exclude_origins = ["CJU"]
 [carriers.MM]
 
 [carriers.BX]
+
+[carriers.ZG]

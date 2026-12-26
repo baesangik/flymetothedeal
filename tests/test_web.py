@@ -46,6 +46,7 @@ def test_carrier_names_include_registered_adapters():
         "ZE": "이스타항공",
         "MM": "피치항공",
         "BX": "에어부산",
+        "ZG": "집에어",
     }
 
 
@@ -477,6 +478,7 @@ def test_airports_report_collected_carriers(web_client):
 @pytest.mark.parametrize("fixture, names", [
     ("jinair_layers_20261220.json", ["도쿄/나리타"]),
     ("airbusan_cities_20261226.json", ["도쿄(나리타)", "도쿄(하네다)", "삿포로(신치토세)"]),
+    ("zipair_routes_20261227.json", ["도쿄"]),
     ("peach_routes_20261224.json", ["도쿄 (나리타)", "도쿄 (하네다)", "삿포로 (신치토세)"]),
 ])
 def test_city_name_drops_the_airport_in_every_carrier_notation(fixture, names):

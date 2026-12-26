@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol, runtime_checkable
+from zoneinfo import ZoneInfo
 
 #: price_obs.trip_type 허용값. RT_OUT/RT_IN은 왕복 요청의 방향별
 #: 구성가격이다.
@@ -33,6 +34,7 @@ REQ_TRIP_TYPES = ("OW", "RT")
 DEFAULT_ROUTES_FILE = Path(__file__).resolve().parent.parent / "routes.toml"
 _ROUTE_TEXT = re.compile(r"([A-Z]{3})-([A-Z]{3})\Z")
 _IATA_TEXT = re.compile(r"[A-Z]{3}\Z")
+_UTC_TEXT = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z\Z")
 
 
 #: 봇 차단/확인 화면에서 공통으로 보이는 문구.
@@ -52,6 +54,20 @@ CHALLENGE_MARKERS = (
 def utc_now() -> str:
     """UTC ISO8601. capture의 시각 축은 전부 이 형식이다."""
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def airport_time(utc_text: str, tz: str) -> datetime:
+    """항공사가 준 UTC 시각을 공항 현지 시각으로 바꾼다. 여행일은 이 값의 날짜다.
+
+    끝에 ``Z``가 붙은 시각만 받는다. 오프셋이 없거나 다른 형식이면 무엇을
+    기준으로 한 시각인지 알 수 없으므로 추측하지 않고 :class:`ParseError`다.
+    """
+    if not isinstance(utc_text, str) or not _UTC_TEXT.match(utc_text):
+        raise ParseError(f"UTC 시각이 아니다: {utc_text!r}")
+    try:
+        return datetime.fromisoformat(utc_text).astimezone(ZoneInfo(tz))
+    except (ValueError, OSError, KeyError) as exc:
+        raise ParseError(f"{utc_text!r}를 {tz!r} 현지 시각으로 바꿀 수 없다: {exc}") from exc
 
 
 def looks_like_challenge(text: str) -> bool:
