@@ -56,9 +56,9 @@
 | `ftd/itinerary.py` | 다구간 여정 조합. 순수함수 `search`(날짜 순서·같은 항공사 제약, 총액 오름차순)와 DB 로더 `load_fares`. `find_detours`는 다른 도시로 드나들고 철도로 목적지에 가는 편이 같은 날짜 직행보다 싼 일정(`/api/detours`, 화면의 「다른 도시 공항으로」) |
 | `ftd/history.py` | 쌓인 관측으로 어제 가격, 최근 2주 흐름(`/api/history`), 3일 뒤 확률을 낸다. 확률 표 `wait_odds`는 `bin/publish-db`가 오라클로 보내는 사본에만 적고 수집 DB에는 없다 |
 | `ftd/rail.py` / `ftd/rail.toml` | 다구간의 도시 사이 철도비 추정. 손으로 관리하는 정가표(시행일별)와 엔 환율. 관측이 아니므로 DB에 넣지 않고 항공 총액과 섞지 않는다 |
-| `ftd/trip.py` / `ftd/trip.toml` | 여정 추천 시제품(화면의 「여행지」, `/api/trip`). 갈 곳을 모두 도는 순서와 드나들 공항을 골라 성격별로 최대 4개 낸다. 표는 손으로 관리하는 관광지·이동비·공항 첫차/막차이고 관측이 아니다 |
+| `ftd/trip.py` / `ftd/trip.toml` | 여정 추천 시제품(`/route`, `/api/trip`). 갈 곳을 모두 도는 순서와 드나들 공항을 골라 성격별로 최대 4개 낸다. 표는 손으로 관리하는 관광지·이동비·공항 첫차/막차이고 관측이 아니다 |
 | `ftd/flightcheck.py` | 추천한 여정만 구글(fli)에서 편명·시각·가격을 확인(`/api/trip/check`). 결과를 DB에 넣지 않고, 0건을 매진으로 읽지 않는다. fli의 비공개 함수를 쓰므로 버전을 고정한다. 에어로케이·이스타는 구글에서 찾지 못했다(2026-12-27) |
-| `ftd/web.py` / `ftd/fly.html` / `ftd/web.html` | 저장된 가격과 여정 조합을 읽기 전용으로 조회하는 FastAPI. `/`는 단순 최저가탐색 화면(`fly.html`, fly.kyabe.me), `/classic`은 상세 조회 화면(`web.html`) |
+| `ftd/web.py` / `ftd/fly.html` / `ftd/route.html` / `ftd/web.html` | 저장된 가격과 여정 조합을 읽기 전용으로 조회하는 FastAPI. `/`는 단순 최저가탐색 화면(`fly.html`, fly.kyabe.me), `/classic`은 상세 조회 화면(`web.html`), `/route`는 여행 동선 추천 시제품(`route.html`). 시제품은 `/`와 섞지 않고 따로 관리한다(2026-12-27 사용자 결정). 둘 다 첫 화면에 링크 없이 주소로만 연다 |
 | `tests/` | 단위·계약 테스트 |
 | `tests/fixtures/raw/` | 실제 응답을 저장한 테스트 fixture |
 | `systemd/` | 매일 자동 수집(04:00 `collect`)과 보강 수집(06:00 `catchup`, `collect-all --catch-up`: 오늘 관측 없는 노선만), 에어부산 이어받기(10·14·18시 `airbusan`, 접속당 약 200번 한도 때문에 하루 다섯 번으로 나눔), 보강까지 실패했을 때만 도는 자동 수리(`repair`, `bin/self-repair`가 Claude Code를 하루 한 번 부름) 사용자 유닛 원본. `~/.config/systemd/user/`에 복사해 쓴다 |

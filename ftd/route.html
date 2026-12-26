@@ -1,0 +1,714 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>여행 동선</title>
+<style>
+  :root {
+    --bg: #fff; --fg: #000; --mute: #777; --line: rgba(0,0,0,.16);
+    --panel: rgba(255,255,255,.62);
+    --sea: #f6f6f6; --grat: #ececec; --land: #e3e3e3; --hi: #c4c4c4; --limb: #e6e6e6;
+    --p0: #1f66d0; --p1: #8fb6ee; --p2: #d3e2f8; --p3: #ededed; --on0: #fff; --on1: #000; --deal: #ffd21f;
+    --rail: #8a6400; --rail-bg: #faf1d6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #000; --fg: #fff; --mute: #888; --line: rgba(255,255,255,.2);
+      --panel: rgba(0,0,0,.55);
+      --sea: #0a0a0a; --grat: #141414; --land: #1b1b1b; --hi: #3b3b3b; --limb: #1a1a1a;
+      --p0: #5a9bff; --p1: #2a5fae; --p2: #1b3358; --p3: #222; --on0: #000; --on1: #fff;
+      --rail: #e3c46c; --rail-bg: #2b2410;
+    }
+  }
+  * { box-sizing: border-box; border-radius: 0 !important; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
+    font: 15px/1.4 system-ui, -apple-system, "Pretendard", "Noto Sans KR", sans-serif; }
+  #globe { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 0; }
+  main { position: relative; z-index: 1; min-height: 100%; display: flex; flex-direction: column;
+    align-items: center; padding: 12vh 16px 64px; }
+  h1 { margin: 0 0 20px; font-size: 28px; font-weight: 700; letter-spacing: -.02em; }
+  .panel { width: min(560px, 100%); background: var(--panel); border: 1px solid var(--line);
+    -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+  .row { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border-bottom: 1px solid var(--line); }
+  .row:last-child { border-bottom: 0; }
+  .row > * + * { border-left: 1px solid var(--line); }
+  .sub { display: none; gap: 8px; align-items: center; padding: 10px 12px;
+    border-bottom: 1px solid var(--line); }
+  .sub.on { display: flex; flex-wrap: wrap; }
+  button, select, input { font: inherit; color: inherit; background: transparent; border: 0;
+    -webkit-appearance: none; appearance: none; }
+  .row button { padding: 14px 6px; cursor: pointer; white-space: nowrap; }
+  .dest button:disabled { opacity: .35; cursor: default; }
+  .row button:hover { background: rgba(127,127,127,.12); }
+  .row button[aria-pressed="true"] { background: var(--fg); color: var(--bg); }
+  select, input[type=date] { border: 1px solid var(--line); padding: 7px 10px; background: var(--bg); }
+  select { padding-right: 26px; background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+    background-position: calc(100% - 14px) 50%, calc(100% - 9px) 50%; background-size: 5px 5px; background-repeat: no-repeat; }
+  .dest { display: none; grid-template-columns: repeat(4, 1fr); border-bottom: 1px solid var(--line); }
+  .dest.on { display: grid; }
+  .dest button { padding: 10px 4px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line);
+    cursor: pointer; font-size: 14px; }
+  .dest button:nth-child(4n) { border-right: 0; }
+  .dest button[aria-pressed="true"] { background: var(--fg); color: var(--bg); }
+  #go { width: 100%; padding: 16px; background: var(--fg); color: var(--bg); font-weight: 700;
+    letter-spacing: .3em; cursor: pointer; }
+  #go:disabled { opacity: .5; cursor: progress; }
+  .label { color: var(--mute); font-size: 13px; }
+  #out { width: min(560px, 100%); margin-top: 16px; }
+  #out .panel + .panel { margin-top: 12px; }
+  .msg { padding: 14px; color: var(--mute); }
+
+  /* 도시 묶음 */
+  .it { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; padding: 12px; }
+  .it .p { text-align: right; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .it .s { grid-column: 1 / -1; }
+  /* 항공권 + 철도비 = 예상가. 철도비는 추정이라 색으로 구분하고 합계는 가늘게 쓴다. */
+  .it .sum { grid-column: 1 / -1; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center;
+    gap: 4px 8px; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .it .sum > * { white-space: nowrap; }
+  .rail { padding: 2px 8px; background: var(--rail-bg); color: var(--rail); font-size: 14px; }
+  .rail svg { width: 22px; height: 11px; margin-right: 6px; vertical-align: -1px; }
+  .it .est { grid-column: 1 / -1; text-align: right; font-size: 17px; font-weight: 300; font-variant-numeric: tabular-nums; }
+  .hist { grid-column: 1 / -1; padding: 12px; border-top: 1px solid var(--line); background: var(--bg);
+    font-size: 13px; font-variant-numeric: tabular-nums; }
+  .hist:empty { display: none; }
+  .hist > div { display: flex; flex-wrap: wrap; gap: 2px 8px; }
+  .hist svg { display: block; width: 100%; height: 92px; margin: 6px 0; touch-action: pan-y; }
+  .hist text { font-size: 11px; fill: var(--mute); }
+  .hist text.on { fill: var(--fg); font-weight: 700; }
+  .hist .d { stroke: var(--p0); stroke-width: 1; opacity: .28; }
+  .hist .d.on { stroke-width: 3; opacity: .85; }
+  .hist .sold { fill: #e0332b; font-weight: 700; paint-order: stroke; stroke: var(--bg); stroke-width: 3px; stroke-linejoin: round; }
+  .hist .miss { fill: none; stroke: var(--fg); stroke-width: 2; }
+  .hist .read { min-width: 140px; min-height: 1.4em; margin-left: auto; color: var(--mute); text-align: right; }
+  .al { width: 16px; height: 16px; margin-right: 5px; vertical-align: -3px; outline: 1px solid var(--line); outline-offset: -1px; }
+  .more .it { border-top: 1px solid var(--line); }
+  .fold { display: flex; justify-content: space-between; width: 100%; padding: 9px 12px; cursor: pointer;
+    border-top: 1px solid var(--line); color: var(--mute); font-size: 13px; text-align: left; }
+  .fold:hover { background: rgba(127,127,127,.12); }
+  .fold i { width: 7px; height: 7px; margin: 4px 3px 0; border: solid currentColor; border-width: 0 1px 1px 0;
+    transform: rotate(45deg); transition: transform .15s; }
+  .fold[aria-expanded="true"] i { transform: translateY(4px) rotate(225deg); }
+
+  /* 일정 개요: 누른 일정 아래에 왼쪽 지도, 오른쪽 달력 */
+  .tap { cursor: pointer; }
+  .tap:hover { background: rgba(127,127,127,.08); }
+  .tap:focus-visible { outline: 2px solid var(--fg); outline-offset: -2px; }
+  .ov { display: grid; grid-template-columns: 1fr 1fr; border-top: 1px solid var(--line); }
+  .map { aspect-ratio: 1; background: var(--sea); }
+  .map svg { display: block; width: 100%; height: 100%; }
+  .map text { font-size: 12px; font-weight: 600; fill: var(--fg); paint-order: stroke; stroke: var(--sea);
+    stroke-width: 3.5px; stroke-linejoin: round; }
+  .leg { fill: none; stroke-width: 2.5; stroke-linecap: round; }
+  .plan { display: flex; flex-direction: column; justify-content: center; min-width: 0; padding: 12px 10px;
+    border-left: 1px solid var(--line); background: var(--bg); }
+  .plan:first-child { grid-column: 1 / -1; border-left: 0; }
+  .plan h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; text-align: center; }
+  .week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); text-align: center; font-size: 13px;
+    font-variant-numeric: tabular-nums; }
+  .week > span { padding-bottom: 4px; color: var(--mute); font-size: 11px; }
+  .pd { position: relative; height: 36px; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; line-height: 1.15; color: var(--mute); }
+  .pd small { font-size: 10px; font-weight: 400; }
+  .pd .hol { position: absolute; top: 3px; right: 3px; }
+  .pd.in { background: var(--p2); color: var(--fg); }
+  .pd.end { background: var(--fg); color: var(--bg); font-weight: 700; }
+  .pd.top { border-top: 1px solid var(--fg); }
+  .pd.left { border-left: 1px solid var(--fg); }
+  @media (max-width: 480px) {
+    .ov { grid-template-columns: 1fr; }
+    .map { aspect-ratio: 4 / 3; }
+    .plan { border-left: 0; border-top: 1px solid var(--line); }
+  }
+
+  /* 추천: 성격 이름, 도는 순서, 이동 구간, 구글 확인 */
+  .kind { padding: 9px 12px; border-bottom: 1px solid var(--line); font-size: 13px; font-weight: 700; }
+  .kind i { font-style: normal; font-weight: 400; color: var(--mute); }
+  .it .path { grid-column: 1 / -1; font-weight: 700; }
+  .it .path u { text-decoration: none; background: var(--deal); color: #000; padding: 0 4px; }
+  .it .why { grid-column: 1 / -1; font-size: 14px; }
+  .more-info { grid-column: 1 / -1; padding: 12px; border-top: 1px solid var(--line); background: var(--bg); font-size: 14px;
+    font-variant-numeric: tabular-nums; }
+  .more-info .ln { display: flex; justify-content: space-between; gap: 12px; padding: 1px 0; }
+  .more-info .ln > :last-child { text-align: right; }
+  .more-info > div + div { margin-top: 8px; }
+  .bad { color: #e0332b; }
+  .more-info a { color: var(--p0); }
+
+  /* 공휴일: 칸 모서리의 빨간 점. 한국은 채우고 일본은 속을 비운다. */
+  .hol { display: inline-flex; gap: 2px; }
+  .hol b { width: 6px; height: 6px; border-radius: 50% !important; background: #e0332b; box-shadow: 0 0 0 1px var(--bg); }
+  .hol b.jp { background: var(--bg); border: 1.5px solid #e0332b; }
+  .s { color: var(--mute); font-size: 13px; }
+  .foot { padding: 10px 12px; color: var(--mute); font-size: 12px; border-top: 1px solid var(--line); }
+</style>
+</head>
+<body>
+<!-- 항공사 아이콘. id = "al-" + 항공사 코드. 각 사 공식 심볼·앱 아이콘을 정사각에 맞춘 것이고 상표권은 각 항공사에 있다. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <linearGradient id="tw1" gradientUnits="userSpaceOnUse" x1="1.8" y1="36.6" x2="21.8" y2="17.9"><stop offset="0" stop-color="#F2E9D2"/><stop offset="0.5" stop-color="#E7D5A9"/><stop offset="1" stop-color="#C1B494"/></linearGradient>
+  <linearGradient id="tw2" gradientUnits="userSpaceOnUse" x1="16.2" y1="35.2" x2="8.8" y2="18.7"><stop offset="0" stop-color="#E2C7B5"/><stop offset="0.52" stop-color="#D7A79B"/><stop offset="1" stop-color="#C69186"/></linearGradient>
+  <linearGradient id="tw3" gradientUnits="userSpaceOnUse" x1="1.9" y1="4.3" x2="26.8" y2="4.3"><stop offset="0" stop-color="#C0C2C4"/><stop offset="1" stop-color="#D5D7D8"/></linearGradient>
+  <symbol id="al-LJ" viewBox="-130 -322 1809 1809"><path fill="#fff" d="M-130-322h1809v1809H-130z"/><path fill="#bed600" d="M963.4 578.4l-32.2-24-96.5-66.4v-7.6-28.1q0-18.9-0.5-37.3-1-18.9-2.6-37.2-2-18.9-4.5-37.3-2.6-18.4-6.2-36.8c0-4-2-10.2-2-14.3-2.1-4-2.1-9.7-4.1-15.8q2-2 4.6-4.1 2.5-1.5 5.1-3.5 2.6-1.6 5.1-3.1 2.6-2 5.1-3.6 47.5-34.7 97-66.3 49.5-31.7 101.1-59.8 52.1-28 105.7-52 53.6-24.5 108.7-44.4c4.1-2.1 10.2-4.1 13.8-6.2 2 0 4.1-2 6.1-2q18.4-6.1 36.8-11.2 18.9-4.6 37.8-8.2 18.9-3.6 37.7-5.6 19.4-2.1 38.8-3.1h5.7c13.7 0 27.5 2.1 40.3 6.6 12.8 5.2 24.5 11.8 35.2 20.5 10.2 8.6 18.9 19.4 26.1 31.1 6.6 11.7 11.2 25 13.2 38.3q0 1 0 2 0 1.1 0.5 2.1 0 1 0.5 2 0.6 1 1.1 2.1 2 15.8 3.5 31.6 1.6 15.8 2.6 31.7 1 15.8 1.5 31.6 0.5 15.8 0.5 31.7 0 30.1-2 60.2-1.5 30.1-5.1 60.2-3.6 29.6-8.7 59.2-5.1 30.2-12.2 59.3v4q-7.7 30.7-21 59.8-12.7 29.1-30.6 55.6-18.4 26-40.8 48.5-22.5 23-48.5 40.8-20 14.3-41.4 25.6-22 11.2-44.9 19.9-22.5 8.1-46.5 13.3-24 5.6-48 7.6zM879.1 928.1l-78.6-52.1-2-2.1 2-15.8 12.3-90.8 2-7.7 17.9-122.5 42.3 17.8 88.4 36.3 36.2 13.8 185.3 76.5q12.3 11.3 23 23.5 10.7 12.8 20.4 26.6 9.2 13.8 16.9 28 8.1 14.9 14.3 30.2 0 0.5 0 1 0 1 0.5 1.5 0 0.5 0.5 0.5 0.5 0.5 1 1.1c0 2 0 2 1.5 4 2.1 4.1 2.1 8.2 4.1 12.3q1 1.5 1.6 3.6 0.5 2 1 4 0.5 2.1 1 4.1 0.5 2.1 0.5 4.1 2.1 8.2 3.1 16.3 1 8.2 1 16.9 0 8.2 0 16.3-0.5 8.7-2 16.9-0.6 7.6-2.1 15.3-1.5 7.6-4.1 14.8-2 7.1-5.1 14.3-3 7.1-6.6 13.8c-10.7 21.9-24.5 41.8-42.4 58.2-17.3 16.8-37.8 30.1-59.7 39.8q-33.7 13.8-70.5 15.3c-24 0.5-48-3.1-70.9-10.7h-2.1c-2 0-4.1-2.1-6.1-2.1q0 0-0.5 0-0.5 0-1-0.5 0-0.5 0-0.5-0.5-0.5-0.5-1c-9.7-4.1-20-8.2-27.6-11.7q-27.1-14.3-50.6-33.2-23.4-18.9-43.4-41.9-19.4-23-34.2-49-15.3-26.5-25-55.1l58.2 10.2 22.5 4.1v-30.2zM585.1 578.4l32.1-24 97-66.4v-7.6-28.1q-0.5-18.9 0.5-37.3 0.5-18.9 2.6-37.2 1.5-18.9 4.1-37.3 3-18.4 6.6-36.8c0-4 2.1-10.2 2.1-14.3 2-4 2-9.7 4-15.8q-2.5-2-5.1-4.1-2-1.5-4.6-3.5-2.5-1.6-5.1-3.1-2.5-2-5.6-3.6-47-34.7-96.5-66.3-49.5-31.7-101.6-59.8-51.5-28-105.1-52-53.6-24.5-108.8-44.4c-4.1-2.1-10.2-4.1-14.3-6.2-2 0-4.1-2-6.1-2q-17.9-6.1-36.8-11.2-18.3-4.6-37.2-8.2-18.9-3.6-38.3-5.6-18.9-2.1-38.3-3.1h-6.1c-13.8 0-27.1 2.1-39.9 6.6-12.7 5.2-25 11.8-35.2 20.5-10.7 8.6-19.4 19.4-26 31.1-6.7 11.7-11.2 25-13.3 38.3q0 1 0 2-0.5 1.1-0.5 2.1-0.5 1-0.5 2-0.5 1-1 2.1-2.6 15.8-4.1 31.6-1.5 15.8-2.6 31.7-1 15.8-1.5 31.6 0 15.8 0 31.7 0 30.1 1.5 60.2 2.1 30.1 5.6 60.2 3.1 29.6 8.7 59.2 5.1 30.2 12.3 59.3v4q7.6 30.7 20.4 59.8 13.3 29.1 31.1 55.6 17.9 26 40.4 48.5 22.4 23 48.5 40.8 19.9 14.3 41.8 25.6 21.5 11.2 44.5 19.9 22.9 8.1 46.9 13.3 23.5 5.6 48 7.6zM667.8 928.1l78.6-52.1 2-2.1-2-15.8-12.3-90.8-2-7.7-18.4-122.5-41.8 17.8-88.9 36.3-36.2 13.8-180.8 76.5q-12.2 11.3-23.4 23.5-10.8 12.8-20.5 26.6-9.1 13.8-16.8 28-8.2 14.9-13.8 30.2-0.5 0.5-0.5 1 0 1-0.5 1.5 0 0.5-0.5 0.5-0.5 0.5-0.5 1.1c0 2 0 2-2.1 4-2 4.1-2 8.2-4.1 12.3q-1 1.5-1.5 3.6-0.5 2-1 4-0.5 2.1-1 4.1-0.5 2.1-0.5 4.1-1.6 8.2-2.6 16.3-1 8.2-1.5 16.9 0 8.2 0.5 16.3 0.5 8.7 1.5 16.9 1 7.6 2.6 15.3 1.5 7.1 3.5 14.8 2.1 7.1 5.1 14.3 3.1 7.1 7.2 13.8c10.2 21.9 24.5 41.3 41.9 58.2 17.3 16.8 37.7 30.1 60.2 39.3 22 9.7 45.9 14.8 69.9 15.3 24 1 48.5-2.6 71-10.2h2c2.1 0 4.1-2.1 6.2-2.1q0.5 0 0.5-0.5 0.5 0 1 0 0-0.5 0.5-1 0 0 0-0.5c10.2-4.1 19.9-8.2 28.1-12.3q26.5-13.7 50-32.6 23.5-18.9 43.4-41.9 19.4-23 34.7-49.5 14.8-26 24.5-54.6l-57.6 10.2-22 4.1v-30.2z"/></symbol>
+  <symbol id="al-7C" viewBox="0 0 210 210"><path fill="#f05a21" d="M0 0h210v210H0z"/><g fill="#fff"><path transform="translate(-10 -267.2) scale(1.2)" d="m35.6 358.1-8.9 22.5c19.8 2.1 36.6-.2 36.6-.2 11.7-1.1 31.4-4.9 42-30.4l29.6-74h-33.9l-25.9 64s-4.1 13.9-18.9 17.6c-5.1 1.4-14.8.8-20.6.5"/><path transform="translate(-645.9 -376) scale(1.46)" d="m522.5 296.5 45.8-24.4-36-.1z"/></g></symbol>
+  <symbol id="al-TW" viewBox="-2.3 2.1 33.3 33.3"><path fill="#fff" d="M-2.3 2.1H31v33.3H-2.3z"/><path fill="url(#tw1)" d="M15.0547 33.1659L28.6547 9.60449L22.0637 10.3684C19.2973 10.6884 17.1244 12.8922 16.8405 15.6639L15.0547 33.1659Z"/><path fill="url(#tw2)" d="M13.5961 33.1659L-0.00390625 9.60449L6.58708 10.3684C9.35354 10.6884 11.5265 12.8922 11.8103 15.6639L13.5961 33.1659Z"/><path fill="url(#tw3)" d="M16.0153 9.25257L26.7508 4.31836H1.9043L12.6347 9.25257C13.7082 9.74805 14.9418 9.74805 16.0101 9.25257H16.0153Z"/></symbol>
+  <symbol id="al-ZE" viewBox="0 0 210 210"><path fill="#d11f26" d="M0 0h210v210H0z"/><path fill="#fff" transform="translate(-1010.6 -21.9) scale(9.17)" d="m131.034363,12.6c-0.2,0 -0.5,0 -0.7,-0.1c-6.3,-0.7 -7.9,-1.1 -8.3,-9.1c0,0 0,-0.4 -0.4,-0.4c-0.3,0 -0.4,0.4 -0.4,0.4c-0.4,8 -2,8.5 -8.3,9.1c-0.2,0 -0.6,0.1 -0.7,0.1c-0.2,0 -0.4,0.1 -0.4,0.2c0,0.2 0.2,0.2 0.4,0.3c6.9,0.9 8.5,1.4 9.1,11.4c0,0.2 0.1,0.4 0.4,0.4c0.2,0 0.3,-0.2 0.4,-0.4c0.6,-10 2.1,-10.6 9.1,-11.4c0.2,0 0.4,-0.1 0.4,-0.3c-0.2,-0.1 -0.4,-0.2 -0.6,-0.2l0,0z"/></symbol>
+  <symbol id="al-MM" viewBox="0 0 800 800"><path fill="#ef8da5" d="M0 0h800v800H0z"/><circle fill="#e65080" cx="110.8" cy="432.2" r="256.8"/><circle fill="#e2c3a6" cx="878.7" cy="691.7" r="594"/><circle fill="#fff9f3" cx="60.6" cy="1147" r="674.6"/></symbol>
+  <symbol id="al-BX" viewBox="0 0 128 128"><path fill="#270188" d="M0 0h128v128H0z"/><path fill="#fff" d="M31.0 127.7C31.0 126.4 31.9 124.5 33.2 122.8C33.7 122.1 34.8 120.8 35.6 119.8C40.1 113.8 49.3 104.1 54.0 100.3C57.7 97.4 58.8 96.5 61.2 94.7C63.6 92.9 66.6 90.9 70.0 88.8C71.1 88.0 76.0 85.3 77.9 84.3C81.0 82.8 81.7 81.6 80.8 79.8C79.7 77.3 77.8 76.7 70.3 76.1C66.5 75.8 61.7 75.3 59.4 75.0C52.8 74.1 38.7 75.6 32.1 77.9C29.7 78.7 26.6 79.8 24.9 80.3C23.3 80.8 21.5 81.7 19.3 82.9C15.8 84.9 13.6 84.8 12.6 82.7C10.8 79.1 14.2 74.2 20.2 71.6C26.2 68.9 28.9 66.7 31.4 62.2C35.0 56.1 39.7 51.0 45.1 47.5C49.9 44.4 49.9 44.4 52.9 43.6C54.8 43.1 56.2 42.6 58.7 41.6C61.2 40.5 63.4 40.0 66.8 39.8C70.5 39.5 72.2 39.1 75.5 37.8C78.2 36.8 79.2 36.5 82.1 35.9C84.9 35.3 86.1 34.9 87.9 33.9C88.6 33.6 90.4 32.7 91.8 31.9C96.0 29.9 98.8 27.5 102.3 23.2C103.1 22.2 106.5 17.3 107.6 15.6C108.1 14.8 109.1 13.3 109.7 12.4C110.3 11.4 111.3 10.0 111.8 9.1C112.3 8.2 113.2 6.7 113.8 5.8C115.4 3.3 116.1 1.7 116.1 0.4L116.1 0.0L122.1 0.0L128.0 0.0L128.0 7.4L128.0 14.7L127.4 14.9C125.9 15.4 125.4 15.9 123.2 19.4C121.4 22.3 121.2 22.7 120.4 24.7C119.5 26.9 119.4 27.3 118.4 29.1C117.2 31.3 116.7 32.7 116.2 36.1C115.6 39.5 115.3 40.8 114.4 44.2C113.6 47.3 113.4 48.4 112.9 52.1C112.1 57.3 111.7 58.4 110.2 58.4C108.9 58.4 108.3 57.3 107.4 53.2C107.1 51.7 106.7 49.8 106.4 48.8C106.2 47.9 105.8 46.0 105.6 44.6C104.8 38.8 103.2 38.3 96.0 41.8C93.0 43.3 92.6 43.5 88.9 44.6C87.5 45.0 85.3 45.7 84.0 46.2C81.3 47.1 79.4 47.7 76.8 48.2C72.9 49.1 71.4 49.4 68.3 50.3C64.8 51.2 63.1 51.6 59.8 52.3C50.9 54.1 43.0 60.6 44.2 65.1C44.8 67.1 46.1 67.5 53.2 67.6C64.2 67.9 66.4 68.2 70.7 70.1C72.1 70.8 73.5 71.2 75.5 71.6C78.6 72.3 79.4 72.6 81.5 73.8C83.1 74.7 83.7 75.0 86.2 75.8C90.2 77.2 92.3 79.0 92.5 81.3C92.6 82.8 92.1 83.3 88.5 85.6C86.1 87.2 85.5 87.5 83.1 88.6C82.3 89.0 81.1 89.7 80.3 90.3C79.5 90.9 77.9 92.0 76.8 92.7C67.2 99.0 58.2 107.6 52.4 115.7C47.1 123.3 45.6 125.6 45.3 127.2L45.2 127.9L38.1 128.0C31.0 128.0 31.0 128.0 31.0 127.7z"/></symbol>
+  <symbol id="al-ZG" viewBox="-22 -11 136 136"><path fill="#fff" d="M-22-11h136v136H-22z"/><path fill="#272726" d="M2.843 24.983h5.638C16.466 9.9 24.523 5.992 29.846 5.992h37.459L0 90.18l1.961 4.399h78.197L92.24 67.449h-5.711c-8.9 16.85-17.058 21.334-23.422 21.334l-41.305-.001L87.815 5.67l-1.942-4.354H13.378L2.843 24.983z"/><path fill="#008c6e" d="M0 103.9h92.2v9.5H0z"/></symbol>
+  <symbol id="al-RF" viewBox="0 0 48 48"><path fill="#002554" d="M0 0h48v48H0z"/><path fill="#ffb81c" d="M0 38.700h18.400V48H0z"/><path fill="#fff" d="M22.300 18.700H29v11.700l9.800-11.700H47L35.300 32.600 48 47.300v.700h-8.100L29 35.300V48h-6.700z"/></symbol>
+  <!-- 철도 아이콘. 직접 그린 것으로 특정 회사 로고가 아니다. -->
+  <symbol id="rail-fast" viewBox="0 0 44 22"><path fill="currentColor" fill-rule="evenodd" d="M0 3h20c9 0 17 5 23 11 2 2 1 4-2 4H0zM3 7v4h4V7zM10 7v4h4V7zM17 7v4h4V7zM25 7.500v3.500h7c-2-1.600-4.400-2.800-7-3.500z"/><path fill="currentColor" d="M0 20h40v2H0z"/></symbol>
+  <symbol id="rail-bus" viewBox="0 0 44 22"><path fill="currentColor" fill-rule="evenodd" d="M4 1h33q3 0 3 3v13H4zM8 4v6h7V4zM17 4v6h7V4zM26 4v6h10V4z"/><circle fill="currentColor" cx="12" cy="18" r="4"/><circle fill="currentColor" cx="32" cy="18" r="4"/></symbol>
+  <symbol id="rail-local" viewBox="0 0 44 22"><path fill="currentColor" fill-rule="evenodd" d="M2 2h36q4 0 4 4v12H2zM6 6v5h6V6zM15 6v5h6V6zM24 6v5h6V6zM33 6v5h6V6z"/><path fill="currentColor" d="M0 20h44v2H0z"/></symbol>
+</svg>
+<svg id="globe" aria-hidden="true"></svg>
+<main>
+  <h1>여행 동선</h1>
+  <div class="panel">
+    <div class="row" data-group="len">
+      <button data-v="any" aria-pressed="true">알빠노</button>
+      <button data-v="range">n박 n일</button>
+    </div>
+    <div class="sub" id="len-sub">
+      <select id="n-from"></select><span>~</span><select id="n-to"></select>
+    </div>
+    <div class="row" data-group="when">
+      <button data-v="any" aria-pressed="true">알빠노</button>
+      <button data-v="range">구간선택</button>
+      <button data-v="soon">빨리</button>
+    </div>
+    <div class="sub" id="when-sub">
+      <input type="date" id="d-from"><span>부터</span><input type="date" id="d-to"><span>까지</span>
+    </div>
+    <div class="row">
+      <button id="dest-btn">갈 곳을 불러오는 중…</button>
+    </div>
+    <div class="dest on" id="dest"></div>
+    <div class="row"><button id="go">검색</button></div>
+  </div>
+  <div id="out"></div>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+const state = { len: "any", when: "any", spots: new Set() };
+let KR = [], NAMES = {};
+const NO_HOME = ["CJU"]; // 출발·최종 도착에서 뺄 한국 공항
+
+function today() {
+  const d = new Date();
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+}
+
+// ── 버튼 그룹 ──
+document.querySelectorAll(".row[data-group]").forEach((row) => {
+  row.addEventListener("click", (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    row.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", x === b));
+    state[row.dataset.group] = b.dataset.v;
+    $(`#${row.dataset.group}-sub`)?.classList.toggle("on", b.dataset.v === "range");
+  });
+});
+
+for (let n = 1; n <= 98; n++) {
+  const label = `${n}박 ${n + 1}일`;
+  $("#n-from").add(new Option(label, n));
+  $("#n-to").add(new Option(label, n));
+}
+$("#n-from").value = 1; $("#n-to").value = 3;
+$("#n-from").onchange = () => { if (+$("#n-to").value < +$("#n-from").value) $("#n-to").value = $("#n-from").value; };
+$("#n-to").onchange = () => { if (+$("#n-to").value < +$("#n-from").value) $("#n-from").value = $("#n-to").value; };
+$("#d-from").value = today(); $("#d-from").min = today(); $("#d-to").min = today();
+
+// ── 갈 곳 ──
+$("#dest-btn").onclick = () => $("#dest").classList.toggle("on");
+let SPOTS = [], MAX_SPOTS = 6;
+fetch("/api/trip/places").then((r) => r.json()).then((j) => {
+  for (const [name, at] of Object.entries(j.places)) { AT[name] = at; SPOTS.push(name); }
+  MAX_SPOTS = j.max_places;
+  renderSpots();
+}).catch(() => { $("#dest-btn").textContent = "갈 곳을 불러오지 못했습니다"; });
+
+function renderSpots() {
+  const box = $("#dest"); box.innerHTML = "";
+  for (const name of SPOTS) {
+    const b = document.createElement("button");
+    b.textContent = name; b.setAttribute("aria-pressed", state.spots.has(name));
+    b.disabled = !state.spots.has(name) && state.spots.size >= MAX_SPOTS;
+    b.onclick = () => { if (!state.spots.delete(name)) state.spots.add(name); renderSpots(); };
+    box.appendChild(b);
+  }
+  while (box.children.length % 4) box.appendChild(document.createElement("span"));
+  $("#dest-btn").textContent = `갈 곳 [ ${[...state.spots].join(", ") || "모두 고르세요"} ]`;
+}
+fetch("/api/airports").then((r) => r.json()).then((j) => {
+  for (const a of j.airports) {
+    if (!a.price_count) continue;
+    NAMES[a.iata] = a.city || a.iata; // 공항은 구분하지 않고 도시 이름만 쓴다
+    if (a.country === "KR" && !NO_HOME.includes(a.iata)) KR.push(a.iata);
+  }
+});
+
+// ── 검색 ──
+const DOW = "일월화수목금토";
+const fmt = (s) => { const d = new Date(s + "T00:00:00"); return `${d.getMonth() + 1}/${d.getDate()}(${DOW[d.getDay()]})`; };
+const won = (n) => n.toLocaleString("ko-KR") + "원";
+const nights = (n) => n ? `${n}박 ${n + 1}일` : "당일";
+const iso = (y, m, d) => `${y}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+const PAGE = 20;
+let result = null; // { carriers }: 지금 화면에 있는 검색
+
+// 갈 곳을 모두 도는 여정을 성격별로 추천한다.
+$("#go").onclick = async () => {
+  if (!KR.length) return;
+  const out = $("#out"), n = state.spots.size, fail = (m) => { out.innerHTML = '<div class="panel msg"></div>'; out.firstChild.textContent = m; };
+  if (!n) return fail("갈 곳을 하나 이상 고르세요.");
+  const p = new URLSearchParams({ origins: KR.join(","), places: [...state.spots].join(","),
+    date_from: today(), min_nights: Math.max(2, n), max_nights: Math.max(2, n) + 4 });
+  if (state.len === "range") { p.set("min_nights", $("#n-from").value); p.set("max_nights", $("#n-to").value); }
+  if (state.when === "range") {
+    if ($("#d-from").value) p.set("date_from", $("#d-from").value);
+    if ($("#d-to").value) p.set("date_to", $("#d-to").value);
+  }
+  if (state.when === "soon") { const d = new Date(today() + "T00:00:00"); d.setDate(d.getDate() + 30); p.set("date_to", iso(d.getFullYear(), d.getMonth(), d.getDate())); }
+  out.innerHTML = '<div class="panel msg">찾는 중…</div>';
+  $("#go").disabled = true;
+  try {
+    const r = await fetch("/api/trip?" + p), j = await r.json();
+    if (!r.ok) throw new Error(typeof j.detail === "string" ? j.detail : "조건을 다시 확인하세요.");
+    if (!j.trips.length) return fail("조건에 맞는 여정이 없습니다. 기간을 늘려 보세요.");
+    tapped.length = 0;
+    result = { carriers: j.carrier_names };
+    out.innerHTML = "";
+    const cards = j.trips.map(({ style, others, ...x }) => {
+      const trips = [x, ...others];
+      for (const y of trips) { y.path = [y.route[0], ...y.stops, y.route[3]]; }
+      const card = { style, trips };
+      card.el = tourCard(card);
+      out.append(card.el);
+      return card;
+    });
+    const at = j.latest_observed_at ? new Date(j.latest_observed_at).toLocaleString("ko-KR", { timeZone: "Asia/Seoul", month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : "-";
+    out.insertAdjacentHTML("beforeend", `<div class="foot" style="border:0">누르면 지도와 편명·시각을 확인합니다. 항공권은 ${at} 수집한 왕복 달력 가격의 합(추정)입니다. 이동비는 평상시 정가를 100엔=${Math.round(j.rate.krw_per_jpy * 100)}원으로 바꾼 어림값이고, 버스는 계절에 따라 쉴 수 있습니다. 공항에서 시내까지와 숙박비는 별도입니다.</div>`);
+    checkCards(cards, result);
+  } catch (e) { fail(`실패: ${e.message || e}`); } finally { $("#go").disabled = false; }
+};
+
+function tourCard({ style, trips: [x, ...rest], bad }) {
+  const el = section(tap(x), rest, (y) => tap(y), "같은 동선, 다른 날짜");
+  el.insertAdjacentHTML("afterbegin", `<div class="kind">${KIND[style](x)}${bad ? ' <span class="bad">비행 시각이 나쁨</span>' : ""}</div>`);
+  return el;
+}
+
+// 한 여정은 한 번만 묻는다. 못 받으면 null이고, 매진이라는 뜻이 아니다.
+const check = (x) => x.check ??= fetch("/api/trip/check?obs=" + x.obs_ids.join(","))
+  .then((r) => r.ok ? r.json() : null).catch(() => null).then((j) => (x.checked = j, j));
+const timeBad = (j) => [j?.out, j?.back].some((list) => list?.length && list.every((f) => f.ok === false));
+
+// 추천마다 구글에서 시각을 확인한다. 한밤 도착처럼 나쁘고 바꿔 탈 편도 없으면 같은 동선의 다음 날짜로
+// 바꾸고, 다 나쁘면 표시해서 맨 뒤로 보낸다. 사용자가 이미 펼친 것은 바꾸지 않는다.
+async function checkCards(cards, now) {
+  for (const card of cards) {
+    const { trips } = card, first = trips[0];
+    let good = null;
+    for (const x of trips.slice(0, 3)) {
+      const j = await check(x);
+      if (now !== result) return;
+      if (!timeBad(j)) { good = x; break; }
+    }
+    if (card.el.querySelector(".ov, .more:not([hidden])")) { paintCheck(card.el); continue; }
+    if (good) card.trips = [good, ...trips.filter((x) => x !== good)];
+    else card.bad = true;
+    const el = tourCard(card);
+    card.el.replaceWith(el); card.el = el;
+    if (card.bad) $("#out").insertBefore(el, $("#out > .foot"));
+  }
+}
+function paintCheck(el) {
+  el.querySelectorAll(".tap").forEach((t) => { const x = tapped[t.dataset.x], c = t.querySelector(".chk"); if (c) c.innerHTML = checkLine(x); });
+}
+const clock = (f, k) => f[k].slice(11) + (k === "arrives" && f.arrives.slice(0, 10) > f.departs.slice(0, 10) ? "(다음 날)" : "");
+const best = (list) => list.find((f) => f.ok !== false) || list[0];
+function checkLine(x) {
+  const j = x.checked;
+  if (j === undefined) return x.check ? "시각 확인 중…" : "시각 미확인";
+  if (!j || !(j.out.length + j.back.length)) return "시각 확인 못 함";
+  return [["가는 편", j.out], ["오는 편", j.back]].map(([word, list]) => {
+    if (!list.length) return `${word} 확인 못 함`;
+    const f = best(list);
+    return `<span class="${f.ok === false ? "bad" : ""}">${word} ${clock(f, "departs")}→${clock(f, "arrives")}${f.surcharge ? ` +${won(f.surcharge)}` : ""}</span>`;
+  }).join(" · ") + (j.checked && j.gap_amount > 10000 ? ` · <span class="bad">구글은 ${won(j.gap_amount)} 비쌈</span>` : "");
+}
+const KIND = {
+  cheap: () => "제일 싼 여정",
+  easy: () => "제일 편한 여정 <i>이동이 가장 짧음</i>",
+  bonus: (x) => `덤으로 ${x.extra.join(", ")}`,
+  odd: () => "괴랄한 여정",
+};
+
+function tourItem(x) {
+  const name = (c) => NAMES[c] || c, home = (c) => `${name(c)}<span class="s"> ${c}</span>`;
+  const mid = x.stops.map((c, i) => x.extra.includes(c) && x.stops.indexOf(c) === i ? `<u>${c}</u>` : c);
+  let why = "";
+  if (x.plain) {
+    const d = x.plain.estimate_amount - x.estimate_amount, m = x.ground.minutes - x.plain.ground.minutes;
+    const same = `같은 날 ${x.plain.stops[0]} 왕복으로 돌 때보다`;
+    why = `<span class="why">${same} <b>${wonAbout(Math.abs(d))} ${d >= 0 ? "싸고" : "비싸고"}</b> 이동은 ${m ? `${hours(Math.abs(m))} ${m > 0 ? "길어요" : "짧아요"}` : "같아요"}</span>`;
+  }
+  return `<div class="it"><span class="path">${home(x.route[0])} → ${mid.join(" → ")} → ${home(x.route[3])}</span>
+    <span class="s">${fmt(x.depart_date)} – ${fmt(x.last_date)} · ${nights(x.nights)} · ${airline(x.carrier)}</span>
+    <span class="s chk">${checkLine(x)}</span>
+    <span class="s">${x.route[0]}→${x.route[1]} ${won(x.amounts[0])} + ${x.route[2]}→${x.route[3]} ${won(x.amounts[1])}</span>
+    <span class="sum"><span class="p">${won(x.total_amount)}</span><span>+</span><span class="rail">현지 이동 약 ${won(x.ground.amount)} / ${hours(x.ground.minutes) || "0분"}</span></span>
+    <span class="est">= ${wonAbout(x.estimate_amount)}</span>${why}</div>`;
+}
+
+// 이동 구간과, 구글에서 확인한 편명·시각. 확인이 안 되면 매진이 아니라 "못 했다"고 쓰고 링크만 남긴다.
+function tourInfo(x, box) {
+  const icon = (k) => `<svg width="22" height="11" role="img" aria-label="${k}"><use href="#rail-${k === "신칸센" ? "fast" : k === "버스" ? "bus" : "local"}"/></svg>`;
+  box.innerHTML = `<div>${x.hops.map((h) => `<div class="ln"><span>${h.origin} → ${h.destination}</span><span class="s">${icon(h.kind)} ${h.kind} ${hours(h.minutes)} · 약 ${won(h.amount)}</span></div>`).join("")}</div>
+    <div class="fl"><span class="s">편명과 시각을 구글에서 확인하는 중…</span></div>
+    <div><a href="${x.google_url}" target="_blank" rel="noopener noreferrer">구글 항공권에서 열기</a></div>`;
+  const fl = box.querySelector(".fl");
+  check(x).then((j) => {
+    if (!box.isConnected) return;
+    paintCheck(box.closest(".panel"));
+    if (!j) { fl.innerHTML = '<span class="s">확인하지 못했습니다. 매진이라는 뜻은 아니니 구글에서 직접 보세요.</span>'; return; }
+    const line = (f, word, bad) => `<div class="ln"><span>${word} ${f.number} ${clock(f, "departs")} → ${clock(f, "arrives")}</span><span class="${f.ok === false ? "bad" : "s"}">${[f.ok === false && bad, f.surcharge > 0 && `+${won(f.surcharge)}`].filter(Boolean).join(" · ") || "최저가 편"}</span></div>`;
+    // 제일 싼 편, 그 시각이 나쁘면 시각이 괜찮은 가장 싼 편도 함께 보인다.
+    const show = (list, word, bad) => {
+      if (!list.length) return "";
+      const good = list.find((f) => f.ok !== false), pick = list[0].ok === false && good ? [list[0], good] : [list[0]];
+      return pick.map((f) => line(f, word, bad)).join("") + (list[0].ok === false && !good ? `<div class="bad">${word} 시각이 좋은 다른 편이 없습니다.</div>` : "");
+    };
+    let html = show(j.out, "가는 편", "한밤 도착, 전철 없음") + show(j.back, "오는 편", "공항에서 오래 기다림");
+    if (!j.checked) html += `<div class="s">${html ? "나머지 편은 " : ""}확인하지 못했습니다. 매진이라는 뜻은 아니니 구글에서 직접 보세요.</div>`;
+    else if (j.gap_amount !== null) {
+      const g = j.gap_amount;
+      html += Math.abs(g) <= 1000 ? '<div class="s">방금 구글 왕복 가격과 맞춰 보니 같습니다.</div>'
+        : `<div class="${g > 10000 ? "bad" : "s"}">방금 구글 왕복 가격은 우리 관측보다 ${won(Math.abs(g))} ${g > 0 ? "비쌉니다" : "쌉니다"}.</div>`;
+    }
+    fl.innerHTML = html;
+  });
+}
+
+const wonAbout = (n) => won(Math.round(n / 100) * 100); // 어림값이라 100원 단위로만 보인다
+const hours = (m) => [m >= 60 && `${Math.floor(m / 60)}시간`, m % 60 && `${m % 60}분`].filter(Boolean).join(" ");
+
+// 아이콘이 없는 항공사는 이름만 보인다.
+function airline(code) {
+  const icon = document.getElementById(`al-${code}`) ? `<svg class="al" aria-hidden="true"><use href="#al-${code}"/></svg>` : "";
+  return `<span style="white-space:nowrap">${icon}${result.carriers[code] || code}</span>`;
+}
+
+// 첫 일정만 보이고 나머지는 접어 두는 묶음.
+function section(head, rest, draw, label) {
+  const el = document.createElement("section");
+  el.className = "panel";
+  el.innerHTML = head;
+  if (!rest.length) return el;
+  const fold = document.createElement("button"), more = document.createElement("div");
+  fold.className = "fold"; more.className = "more"; more.hidden = true;
+  fold.setAttribute("aria-expanded", false);
+  fold.innerHTML = `<span>${label}</span><i></i>`;
+  let shown = 0;
+  const grow = () => {
+    more.querySelector(".fold")?.remove();
+    more.insertAdjacentHTML("beforeend", rest.slice(shown, shown += PAGE).map(draw).join(""));
+    if (shown < rest.length) {
+      const b = document.createElement("button");
+      b.className = "fold"; b.textContent = `${(rest.length - shown).toLocaleString("ko-KR")}건 더 보기`;
+      b.onclick = grow; more.append(b);
+    }
+  };
+  fold.onclick = () => {
+    if (!shown) grow();
+    more.hidden = !more.hidden;
+    fold.setAttribute("aria-expanded", !more.hidden);
+  };
+  el.append(fold, more);
+  return el;
+}
+
+// ── 일정 개요 ── 누른 일정 바로 아래에 지도와 달력을 편다. 한 번에 하나만.
+const tapped = [];
+const tap = (x) => `<div class="tap" role="button" tabindex="0" aria-expanded="false" data-x="${tapped.push(x) - 1}">${tourItem(x)}</div>`;
+
+// 지도에 찍을 공항 위치 [경도, 위도]. 화면 표시용이고, 여기 없는 공항이 끼면 지도 없이 달력만 보인다.
+const AT = {
+  ICN: [126.44, 37.46], GMP: [126.79, 37.56], CJJ: [127.50, 36.72], TAE: [128.66, 35.90], PUS: [128.94, 35.18], CJU: [126.49, 33.51],
+  CTS: [141.69, 42.78], OBO: [143.22, 42.73], IBR: [140.41, 36.18], HKD: [140.82, 41.77], SDJ: [140.92, 38.14], NRT: [140.39, 35.77], HND: [139.78, 35.55], FSZ: [138.19, 34.80],
+  NGO: [136.81, 34.86], KIX: [135.24, 34.43], UKB: [135.22, 34.63], TKS: [134.61, 34.13], TAK: [134.02, 34.21], MYJ: [132.70, 33.83],
+  HIJ: [132.92, 34.44], OIT: [131.74, 33.48], KKJ: [131.03, 33.85], FUK: [130.45, 33.59], HSG: [130.30, 33.15], KMJ: [130.86, 32.84],
+  KOJ: [130.72, 31.80], OKA: [127.65, 26.20], SHI: [125.14, 24.83], ISG: [124.25, 24.40],
+};
+
+function tripMap(x) {
+  const r = x.path, W = 280, H = innerWidth <= 480 ? 210 : 280;
+  if (r.some((c) => !AT[c])) return "";
+  const merc = ([lon, lat]) => [lon * R0, -Math.log(Math.tan(Math.PI / 4 + lat * R0 / 2))];
+  const all = r.map((c) => merc(AT[c])), axis = (i) => all.map((p) => p[i]);
+  const mid = (a) => (Math.min(...a) + Math.max(...a)) / 2, span = (a) => Math.max(...a) - Math.min(...a);
+  // 여정이 들어차게 맞추되, 가까운 노선도 한국과 서일본이 함께 보이는 데까지만 당긴다.
+  const k = Math.min((W - 130) / span(axis(0)), (H - 90) / span(axis(1)), W / 0.32);
+  const pr = (p) => { const [a, b] = merc(p); return [W / 2 + (a - mid(axis(0))) * k, H / 2 + (b - mid(axis(1))) * k]; };
+  const land = (rings) => rings.map((g) => "M" + g.map((p) => pr(p).map((v) => v.toFixed(1)).join(",")).join("L") + "Z").join("");
+
+  const P = r.map((c) => pr(AT[c])), n = P.length - 1;
+  // 두 항공편은 같은 쪽(한국→일본 방향의 위쪽)으로 휜다. 오는 편을 덜 휘게 해서 겹치지 않는다.
+  const dir = [P[1][0] + P[n - 1][0] - P[0][0] - P[n][0], P[1][1] + P[n - 1][1] - P[0][1] - P[n][1]];
+  const up = dir[0] >= 0 ? [dir[1], -dir[0]] : [-dir[1], dir[0]];
+  const arc = (p, q, bend) => {
+    let v = [q[1] - p[1], p[0] - q[0]];
+    if (v[0] * up[0] + v[1] * up[1] < 0) v = [-v[0], -v[1]];
+    return `M${p}Q${(p[0] + q[0]) / 2 + v[0] * bend},${(p[1] + q[1]) / 2 + v[1] * bend} ${q}`;
+  };
+  const leg = (d, color) => `<path class="leg" d="${d}" style="stroke:${color}"/>`;
+  const names = r.map((c) => NAMES[c] || c);
+  // 가까운 곳이 여럿이라 오른쪽·왼쪽·위·아래 가운데 비는 자리에 이름을 쓴다.
+  const taken = P.map(([a, b]) => [a - 4, b - 4, a + 4, b + 4]);
+  const spot = (name, a, b) => {
+    const w = name.length * 12, tries = [[9, 4, "start"], [-9, 4, "end"], [0, -9, "middle"], [0, 18, "middle"], [9, -9, "start"], [-9, 18, "end"], [9, 18, "start"], [-9, -9, "end"]];
+    const at = ([x, y, side]) => { const l = a + x - (side === "end" ? w : side === "middle" ? w / 2 : 0); return [l, b + y - 10, l + w, b + y + 2]; };
+    const hit = (q) => taken.filter((t) => q[0] < t[2] && t[0] < q[2] && q[1] < t[3] && t[1] < q[3]).length;
+    const pick = tries.reduce((m, t) => hit(at(t)) < hit(at(m)) ? t : m);
+    taken.push(at(pick));
+    return pick;
+  };
+  const dots = r.map((c, i) => {
+    if (r.indexOf(c) !== i) return "";
+    const [a, b] = P[i];
+    const name = names.indexOf(names[i]) === i ? names[i] : "", [dx, dy, side] = spot(name, a, b);
+    return `<circle cx="${a}" cy="${b}" r="3.5" fill="var(--bg)" stroke="var(--fg)" stroke-width="2"/><text x="${a + dx}" y="${b + dy}" text-anchor="${side}">${name}</text>`;
+  }).join("");
+  // 그려지는 순서대로: 가는 편 → (다구간) 일본 안 이동은 직선 → 오는 편
+  return `<div class="map"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${names.join(" → ")}">
+    <path d="${land(LAND)}" fill="var(--land)"/><path d="${land(HI)}" fill="var(--hi)"/>
+    ${leg(arc(P[0], P[1], .32), "var(--p0)")}${P.slice(1, -2).map((p, i) => leg(`M${p}L${P[i + 2]}`, "var(--rail, var(--mute))")).join("")}${leg(arc(P[n - 1], P[n], .16), "var(--fg)")}
+    ${dots}</svg></div>`;
+}
+
+// 선이 출발지에서 도착지까지 한 붓으로 이어 그려진다.
+function drawTrip(map) {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  if (map.getAnimations({ subtree: true }).some((a) => a.playState !== "finished")) return;
+  let delay = 0;
+  for (const p of map.querySelectorAll(".leg")) {
+    const len = p.getTotalLength(), duration = Math.min(1100, 350 + len * 5);
+    p.style.strokeDasharray = `${len} ${len + 9}`; // 둥근 선 끝이 시작 전에 점으로 비치지 않게 간격을 더 둔다
+    p.animate([{ strokeDashoffset: len + 4 }, { strokeDashoffset: 0 }], { duration, delay, easing: "ease-in-out", fill: "backwards" });
+    delay += duration;
+  }
+}
+
+// 한 달 안이면 그 달 전체, 달을 넘기면 일정 앞뒤 5주를 끊지 않고 잇고 달이 바뀌는 곳에 선을 긋는다.
+function tripDays(x) {
+  const at = (s) => new Date(s + "T00:00:00"), plus = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+  const key = (d) => iso(d.getFullYear(), d.getMonth(), d.getDate());
+  const a = at(x.depart_date), b = at(x.last_date), y = a.getFullYear(), m = a.getMonth();
+  const cross = y !== b.getFullYear() || m !== b.getMonth();
+  let from = new Date(y, m, 1), to = new Date(y, m + 1, 0);
+  if (cross) {
+    from = plus(a, -a.getDay()); to = plus(b, 6 - b.getDay());
+    const weeks = () => Math.round((to - from) / 6048e5);
+    if (weeks() < 5) from = plus(from, -7);
+    while (weeks() < 5) to = plus(to, 7);
+  }
+  let html = [...DOW].map((d) => `<span>${d}</span>`).join("");
+  for (let d = from; d <= to; d = plus(d, 1)) {
+    const s = key(d), day = d.getDate(), end = s === x.depart_date || s === x.last_date;
+    const cls = ["pd", end ? "end" : s > x.depart_date && s < x.last_date ? "in" : ""];
+    // 달의 첫 주는 위에, 1일은 왼쪽에 선이 서서 계단 모양 경계가 된다.
+    if (cross && key(d) >= key(new Date(y, m + 1, 1)) && day <= 7) cls.push("top");
+    if (cross && key(d) >= key(new Date(y, m + 1, 1)) && day === 1 && d.getDay()) cls.push("left");
+    const hol = ["KR", "JP"].filter((c) => HOL[c][s]).map((c) => `<b class="${c.toLowerCase()}"></b>`).join("");
+    html += `<div class="${cls.join(" ")}"${d === from ? ` style="grid-column:${d.getDay() + 1}"` : ""}${hol ? ` title="${holName(s)}"` : ""}>
+      <span>${cross && day === 1 ? `${d.getMonth() + 1}/1` : day}</span>${end ? `<small>${x.depart_date === x.last_date ? "당일" : s === x.depart_date ? "출발" : "복귀"}</small>` : ""}${hol && `<span class="hol">${hol}</span>`}</div>`;
+  }
+  const title = !cross ? `${y}년 ${m + 1}월` : `${m + 1}월 – ${b.getMonth() + 1}월`;
+  return `<div class="plan"><h3>${title}</h3><div class="week">${html}</div></div>`;
+}
+
+// ── 가격 흐름 ── 최근 2주 총액 그래프와 "3일 기다리면". 곁다리라서 못 받으면 조용히 빠진다.
+async function loadHistory(x, box) {
+  let j;
+  try {
+    const r = await fetch("/api/history?obs=" + x.obs_ids.join(","));
+    if (!r.ok) return;
+    j = await r.json();
+  } catch { return; }
+  if (!box.isConnected) return;
+  const days = j.days.length ? everyDay(j.days) : [], priced = days.filter((d) => d.amount), o = j.odds;
+  let html = "";
+  if (days.length > 1 && priced.length) {
+    const low = Math.min(...priced.map((d) => d.amount)), over = x.total_amount - low;
+    const span = (new Date(days.at(-1).day) - new Date(days[0].day)) / 864e5 + 1;
+    const since = span >= j.window_days - 1 ? "최근 2주" : `${fmt(days[0].day)}부터`;
+    html = `<div><span>${since} 항공권 최저 ${won(low)} · ${over > 0 ? `지금은 ${won(over)} 비쌈` : "지금이 최저"}</span><span class="read"></span></div>${chart(days, box.parentElement.clientWidth - 24)}`;
+  }
+  if (o) {
+    const who = `${o.carrier ? result.carriers[o.carrier] : "전체 항공사"} 왕복, 출발 ${o.days_from}일${o.days_to > 999 ? " 이상" : `~${o.days_to}일`} 전 기준. 1만원 넘게 움직여야 비싸짐·싸짐으로 침`;
+    html += `<div title="${who}"><span>${j.wait_days}일 뒤 확률:</span><span>매진 ${o.gone}</span><span>비싸짐 ${o.dearer}</span><span>그대로 ${o.same}</span><span>싸짐 ${o.cheaper} (%)</span></div>`;
+  }
+  box.innerHTML = html;
+  const svg = box.querySelector("svg"), read = box.querySelector(".read");
+  if (!svg) return;
+  // 가까운 날에 달라붙는다. 손을 떼면 지워진다.
+  const lines = [...svg.querySelectorAll(".d")];
+  const pick = (near) => {
+    svg.querySelectorAll(".on").forEach((el) => el.classList.remove("on"));
+    read.textContent = "";
+    if (!near) return;
+    near.classList.add("on");
+    svg.querySelector(`[data-l="${near.dataset.i}"]`).classList.add("on");
+    const d = days[near.dataset.i];
+    read.textContent = `${fmt(d.day)} ${dayPrice(d)}`;
+  };
+  svg.onpointermove = svg.onpointerdown = (e) => {
+    const box = svg.getBoundingClientRect(), at = (e.clientX - box.left) / box.width * svg.viewBox.baseVal.width;
+    pick(lines.reduce((a, b) => Math.abs(b.dataset.x - at) < Math.abs(a.dataset.x - at) ? b : a));
+  };
+  svg.onpointerleave = () => pick(null);
+}
+
+// 관측이 없는 날도 자리를 차지하게 채운다. 하루 간격이 늘 같아야 기울기가 거짓말을 하지 않는다.
+function everyDay(days) {
+  const known = new Map(days.map((d) => [d.day, d])), out = [];
+  for (let t = Date.parse(days[0].day); t <= Date.parse(days.at(-1).day); t += 864e5) {
+    const day = new Date(t).toISOString().slice(0, 10);
+    out.push(known.get(day) || { day, missing: true });
+  }
+  return out;
+}
+
+const dayPrice = (d) => d.missing ? "수집 못 함" : d.amount ? won(d.amount) : "매진";
+
+function chart(days, W) {
+  const H = 92, T = 8, B = 66, P = 18, n = days.length - 1;
+  const a = days.filter((d) => d.amount).map((d) => d.amount), mid = (Math.min(...a) + Math.max(...a)) / 2;
+  // 몇백 원 출렁임이 널뛰기로 보이지 않게 세로 폭은 최소 2만원이다.
+  const half = Math.max(10000, (Math.max(...a) - Math.min(...a)) / 2);
+  const px = (i) => P + i / n * (W - 2 * P), py = (v) => T + 4 + (mid + half - v) / (2 * half) * (B - T - 12);
+  // 값이 없는 날(수집 못 함, 매진)은 앞뒤 가격을 이은 선이 그날을 지나는 높이에 표시한다. 한쪽에만 가격이 있으면 그 높이다.
+  const cross = (i) => {
+    let l = i, r = i;
+    while (l >= 0 && !days[l].amount) l--;
+    while (r <= n && !days[r].amount) r++;
+    if (l < 0 || r > n) return py(days[l < 0 ? r : l].amount);
+    return py(days[l].amount + (days[r].amount - days[l].amount) * (i - l) / (r - l));
+  };
+  const ys = days.map((d, i) => d.amount ? py(d.amount) : cross(i));
+  let line = "", grid = "", marks = "", labels = "", from = 0, sold = false;
+  days.forEach((d, i) => {
+    const x = px(i), y = ys[i], [, m, day] = d.day.split("-").map(Number);
+    grid += `<line class="d" data-i="${i}" data-x="${x}" x1="${x}" x2="${x}" y1="0" y2="${B + 6}"/>`;
+    labels += `<text data-l="${i}" x="${i ? x : x - 4}" y="${H - 4}" text-anchor="middle">${!i || day === 1 ? `${m}/${day}` : day}</text>`;
+    sold ||= !d.amount && !d.missing;
+    // 가격에서 다음 가격까지가 한 구간이다. 그 사이에 매진이 있었으면 얇게 긋는다.
+    if (i && (d.amount || i === n)) {
+      line += `<path d="M${px(from)},${ys[from]}L${x},${y}" stroke="var(--p0)" stroke-width="${sold ? 1 : 2}" stroke-linecap="round"/>`;
+    }
+    if (d.amount) { from = i; sold = false; }
+    marks += d.missing ? `<path class="miss" d="M${x - 4},${y - 4}l8,8m0,-8l-8,8"/>`
+      : d.amount ? `<circle cx="${x}" cy="${y}" r="4" fill="var(--p0)" stroke="var(--bg)" stroke-width="2"/>`
+      : `<text class="sold" x="${x}" y="${y + 4}" text-anchor="middle">매진</text>`;
+  });
+  const label = days.map((d) => `${fmt(d.day)} ${dayPrice(d)}`).join(", ");
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="날짜별 가격: ${label}">${grid}
+    ${line}${marks}${labels}</svg>`;
+}
+
+function toggleTrip(el) {
+  const open = el.getAttribute("aria-expanded") === "true";
+  document.querySelectorAll(".ov").forEach((o) => { o.previousElementSibling.setAttribute("aria-expanded", false); o.remove(); });
+  if (open) return;
+  const x = tapped[el.dataset.x], ov = document.createElement("div");
+  ov.className = "ov"; ov.innerHTML = tripMap(x) + tripDays(x) + '<div class="more-info"></div><div class="hist"></div>';
+  el.after(ov); loadHistory(x, ov.lastElementChild);
+  tourInfo(x, ov.querySelector(".more-info"));
+  el.setAttribute("aria-expanded", true);
+  const map = ov.querySelector(".map");
+  // 처음엔 다 그려진 채로 두고, 올릴 때마다 처음부터 다시 그린다. 누름은 재생 중이면 끊지 않는다.
+  if (map) {
+    map.onpointerenter = () => { map.getAnimations({ subtree: true }).forEach((a) => a.cancel()); drawTrip(map); };
+    map.onclick = () => drawTrip(map);
+  }
+}
+$("#out").addEventListener("click", (e) => { const el = e.target.closest(".tap"); if (el) toggleTrip(el); });
+$("#out").addEventListener("keydown", (e) => {
+  if ((e.key === "Enter" || e.key === " ") && e.target.matches(".tap")) { e.preventDefault(); toggleTrip(e.target); }
+});
+
+// ── 달력: 공휴일 ── 못 받으면 표시만 빠지고 나머지는 그대로 돈다.
+let HOL = { KR: {}, JP: {} };
+fetch("/api/holidays").then((r) => r.ok ? r.json() : HOL).then((j) => { HOL = j; }).catch(() => {});
+const holName = (d) => [HOL.KR[d] && `한국 ${HOL.KR[d]}`, HOL.JP[d] && `일본 ${HOL.JP[d]}`].filter(Boolean).join(", ");
+
+// ── 배경 지구본 (정사영, 한국·일본 근처 확대) ──
+const LAND = [
+  // 동아시아 대륙(한반도 포함, 내륙은 화면 밖에서 닫음)
+  [[108,21.5],[110,21],[111,21.5],[113,22.2],[114.2,22.3],[116.5,23],[117.5,23.8],[118.5,24.6],[119.5,25.5],[119.7,26.6],[120.3,27.5],[121,28.5],[121.9,29.9],[121.2,30.3],[121.9,31],[121.3,31.8],[120.8,32.6],[120.3,34.3],[119.2,34.8],[119.6,35.6],[120.7,36.4],[122.5,37],[121.5,37.6],[120.3,37.6],[119,37.2],[118.9,38],[117.7,38.9],[118.5,39.2],[119.5,39.9],[121,40.8],[122,40.5],[121.2,39.5],[121.6,38.9],[122.3,39.4],[123.5,39.8],[124.4,40],[124.7,39.6],[125.4,39.3],[125.1,38.6],[125,38],[125.8,37.9],[126.6,37.7],[126.6,37],[126.2,36.6],[126.5,36],[126.7,35.5],[126.3,35],[126.4,34.4],[127,34.5],[127.6,34.6],[128.5,34.9],[129,35.1],[129.4,35.5],[129.5,36.1],[129.4,37],[129,37.7],[128.4,38.5],[127.9,39.1],[127.5,39.8],[128.5,40.2],[129.5,40.8],[129.8,41.4],[130.7,42.3],[131.2,42.6],[132,43.2],[133.2,42.8],[135,43.8],[137,45.3],[138.5,47],[140.3,48.5],[140.6,50],[141.4,52.2],[140.8,53.5],[137.5,54],[135.5,55],[137,56.5],[140,60],[150,62],[160,70]],
+  [[142,46],[142.2,47.5],[142,49],[142.3,51],[143,53],[142.8,54.3],[143.3,52.5],[143.2,50],[144.4,49],[143.5,46.5],[142.5,46.7]],
+  [[120.1,23],[120.7,22],[121,22.3],[121.6,24],[121.9,25],[121.5,25.3],[120.7,24.6]],
+  [[120.6,18.5],[121.6,18.4],[122.3,17],[121.5,15.8],[121.3,14.3],[120.6,14.3],[120,16],[120.4,17.5]],
+  [[108.6,19.2],[109.5,18.2],[110.5,18.7],[111,19.7],[110.3,20.1],[109.2,19.9]],
+];
+// 대륙 내륙은 화면 밖 위도·경도선을 따라 촘촘히 닫는다(직선 현이 화면을 가로지르지 않게).
+for (let lon = 160; lon >= 40; lon -= 2) LAND[0].push([lon, 80]);
+for (let lat = 80; lat >= 10; lat -= 2) LAND[0].push([40, lat]);
+for (let lon = 40; lon <= 106; lon += 2) LAND[0].push([lon, 10]);
+const HI = [
+  // 남한
+  [[126.6,37.7],[127,38],[127.5,38.3],[128.3,38.6],[128.4,38.5],[129,37.7],[129.4,37],[129.5,36.1],[129.4,35.5],[129,35.1],[128.5,34.9],[127.6,34.6],[127,34.5],[126.4,34.4],[126.3,35],[126.7,35.5],[126.5,36],[126.2,36.6],[126.6,37]],
+  [[126.15,33.3],[126.3,33.2],[126.6,33.22],[126.9,33.32],[126.95,33.45],[126.7,33.55],[126.4,33.5]],
+  // 일본: 규슈·시코쿠·혼슈·홋카이도·오키나와
+  [[129.6,33.3],[130,33.6],[130.4,33.9],[131,33.95],[131.6,33.6],[131.7,33.1],[131.9,32.6],[131.4,31.6],[131.1,31.2],[130.7,31],[130.2,31.3],[130.3,32.1],[130,32.6],[129.8,32.8]],
+  [[132.5,33.3],[132.6,33.9],[133.4,34.2],[134.2,34.3],[134.7,34],[134.3,33.6],[133.6,33.4],[133,32.8],[132.6,32.9]],
+  [[130.9,34],[131.4,34.4],[132.2,35],[133.1,35.5],[134.3,35.6],[135.3,35.6],[135.8,35.6],[136,36],[136.7,36.8],[137.1,37],[137.3,36.8],[138.2,37.1],[138.9,37.8],[139.5,38.5],[139.9,39.3],[140,40.2],[140.3,41.2],[141,41.3],[141.5,40.5],[142,39.5],[141.6,38.3],[141,38],[141,37],[140.6,36.3],[140.9,35.7],[140.4,35.1],[139.8,35],[139.7,35.4],[139.2,35.2],[138.8,34.6],[138.2,34.6],[137.3,34.7],[136.9,34.3],[136.3,34],[135.8,33.5],[135.1,34.2],[135.4,34.7],[134.6,34.8],[133.5,34.5],[132.4,34.3],[131.9,33.95],[131,33.95]],
+  [[140,41.5],[140.1,42.3],[139.8,42.6],[140.4,43.3],[141.4,43.3],[141.6,44.3],[141.9,45.4],[142.7,44.8],[143.6,44.2],[144.8,43.9],[145.3,44.3],[145.6,43.3],[144.3,42.9],[143.3,42],[141.8,42.6],[141,42.3],[140.4,41.8]],
+  [[124.1,24.35],[124.25,24.33],[124.35,24.6],[124.2,24.5]],
+  [[125.13,24.83],[125.25,24.72],[125.47,24.72],[125.28,24.93]],
+  [[127.6,26.1],[127.9,26.4],[128.3,26.8],[128.2,26.9],[127.8,26.6],[127.6,26.3]],
+];
+const R0 = Math.PI / 180, LON0 = 131, LAT0 = 24;
+
+function drawGlobe() {
+  const svg = $("#globe"), W = innerWidth, H = innerHeight;
+  const R = Math.max(W, H) * 0.9;
+  // 한국·일본(약 133E 36N)이 화면 가운데 조금 위에 오도록 지구 중심을 아래로 둔다.
+  const [fx, fy] = raw(133, 36);
+  const cx = W / 2 - fx * R, cy = H * 0.62 - fy * R;
+  const proj = ([lon, lat]) => { const [x, y] = raw(lon, lat); return [cx + x * R, cy + y * R]; };
+  const path = (ring) => "M" + ring.map((p) => proj(p).map((v) => v.toFixed(1)).join(",")).join("L") + "Z";
+  let g = "";
+  for (let lon = 60; lon <= 200; lon += 10) {
+    const pts = []; for (let lat = -80; lat <= 80; lat += 2) if (visible(lon, lat)) pts.push(proj([lon, lat]));
+    if (pts.length) g += "M" + pts.map((p) => p.map((v) => v.toFixed(1)).join(",")).join("L");
+  }
+  for (let lat = -80; lat <= 80; lat += 10) {
+    const pts = []; for (let lon = 40; lon <= 220; lon += 2) if (visible(lon, lat)) pts.push(proj([lon, lat]));
+    if (pts.length) g += "M" + pts.map((p) => p.map((v) => v.toFixed(1)).join(",")).join("L");
+  }
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.innerHTML =
+    `<circle cx="${cx}" cy="${cy}" r="${R}" fill="var(--sea)" stroke="var(--limb)" stroke-width="1"/>` +
+    `<path d="${g}" fill="none" stroke="var(--grat)" stroke-width="1"/>` +
+    `<path d="${LAND.map(path).join("")}" fill="var(--land)"/>` +
+    `<path d="${HI.map(path).join("")}" fill="var(--hi)"/>`;
+}
+function raw(lon, lat) {
+  const l = (lon - LON0) * R0, p = lat * R0, p0 = LAT0 * R0;
+  return [Math.cos(p) * Math.sin(l), -(Math.cos(p0) * Math.sin(p) - Math.sin(p0) * Math.cos(p) * Math.cos(l))];
+}
+function visible(lon, lat) {
+  const l = (lon - LON0) * R0, p = lat * R0, p0 = LAT0 * R0;
+  return Math.sin(p0) * Math.sin(p) + Math.cos(p0) * Math.cos(p) * Math.cos(l) > 0;
+}
+drawGlobe();
+addEventListener("resize", drawGlobe);
+</script>
+</body>
+</html>

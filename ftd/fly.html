@@ -40,8 +40,6 @@
   button, select, input { font: inherit; color: inherit; background: transparent; border: 0;
     -webkit-appearance: none; appearance: none; }
   .row button { padding: 14px 6px; cursor: pointer; white-space: nowrap; }
-  .row button[hidden] { display: none; }
-  .dest button:disabled { opacity: .35; cursor: default; }
   .row button:hover { background: rgba(127,127,127,.12); }
   .row button[aria-pressed="true"] { background: var(--fg); color: var(--bg); }
   select, input[type=date] { border: 1px solid var(--line); padding: 7px 10px; background: var(--bg); }
@@ -131,20 +129,6 @@
     .plan { border-left: 0; border-top: 1px solid var(--line); }
   }
 
-  /* 여행지 모드: 성격 이름, 도는 순서, 이동 구간, 구글 확인 */
-  .kind { padding: 9px 12px; border-bottom: 1px solid var(--line); font-size: 13px; font-weight: 700; }
-  .kind i { font-style: normal; font-weight: 400; color: var(--mute); }
-  .it .path { grid-column: 1 / -1; font-weight: 700; }
-  .it .path u { text-decoration: none; background: var(--deal); color: #000; padding: 0 4px; }
-  .it .why { grid-column: 1 / -1; font-size: 14px; }
-  .more-info { grid-column: 1 / -1; padding: 12px; border-top: 1px solid var(--line); background: var(--bg); font-size: 14px;
-    font-variant-numeric: tabular-nums; }
-  .more-info .ln { display: flex; justify-content: space-between; gap: 12px; padding: 1px 0; }
-  .more-info .ln > :last-child { text-align: right; }
-  .more-info > div + div { margin-top: 8px; }
-  .bad { color: #e0332b; }
-  .more-info a { color: var(--p0); }
-
   /* 달력: 가격대 4단계를 한 색의 진하기로. 진할수록 싸다. 유난히 싼 날은 노랑, 그중 최저가는 테두리. */
   .cal-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px;
     padding: 0 4px 0 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
@@ -211,7 +195,6 @@
   <symbol id="al-RF" viewBox="0 0 48 48"><path fill="#002554" d="M0 0h48v48H0z"/><path fill="#ffb81c" d="M0 38.700h18.400V48H0z"/><path fill="#fff" d="M22.300 18.700H29v11.700l9.800-11.700H47L35.300 32.600 48 47.300v.700h-8.100L29 35.300V48h-6.700z"/></symbol>
   <!-- 철도 아이콘. 직접 그린 것으로 특정 회사 로고가 아니다. -->
   <symbol id="rail-fast" viewBox="0 0 44 22"><path fill="currentColor" fill-rule="evenodd" d="M0 3h20c9 0 17 5 23 11 2 2 1 4-2 4H0zM3 7v4h4V7zM10 7v4h4V7zM17 7v4h4V7zM25 7.500v3.500h7c-2-1.600-4.400-2.800-7-3.500z"/><path fill="currentColor" d="M0 20h40v2H0z"/></symbol>
-  <symbol id="rail-bus" viewBox="0 0 44 22"><path fill="currentColor" fill-rule="evenodd" d="M4 1h33q3 0 3 3v13H4zM8 4v6h7V4zM17 4v6h7V4zM26 4v6h10V4z"/><circle fill="currentColor" cx="12" cy="18" r="4"/><circle fill="currentColor" cx="32" cy="18" r="4"/></symbol>
   <symbol id="rail-local" viewBox="0 0 44 22"><path fill="currentColor" fill-rule="evenodd" d="M2 2h36q4 0 4 4v12H2zM6 6v5h6V6zM15 6v5h6V6zM24 6v5h6V6zM33 6v5h6V6z"/><path fill="currentColor" d="M0 20h44v2H0z"/></symbol>
 </svg>
 <svg id="globe" aria-hidden="true"></svg>
@@ -221,7 +204,6 @@
     <div class="row" data-group="trip">
       <button data-v="round" aria-pressed="true">왕복</button>
       <button data-v="multi">다구간</button>
-      <button data-v="tour">여행지</button>
     </div>
     <div class="row" data-group="len">
       <button data-v="any" aria-pressed="true">알빠노</button>
@@ -250,7 +232,7 @@
 </main>
 <script>
 const $ = (s) => document.querySelector(s);
-const state = { trip: "round", len: "any", when: "any", dest: new Set(), spots: new Set() };
+const state = { trip: "round", len: "any", when: "any", dest: new Set() };
 // 목적지는 도시로 고른다. CITY는 도시 이름 → 공항들(도쿄 = 하네다·나리타).
 let KR = [], JP = [], NAMES = {}, CITY = new Map();
 const NO_HOME = ["CJU"]; // 출발·최종 도착에서 뺄 한국 공항
@@ -266,7 +248,6 @@ document.querySelectorAll(".row[data-group]").forEach((row) => {
     const b = e.target.closest("button"); if (!b) return;
     row.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", x === b));
     state[row.dataset.group] = b.dataset.v;
-    if (row.dataset.group === "trip") setTour(b.dataset.v === "tour");
     $(`#${row.dataset.group}-sub`)?.classList.toggle("on", ["range", "multi"].includes(b.dataset.v));
   });
 });
@@ -283,41 +264,6 @@ $("#d-from").value = today(); $("#d-from").min = today(); $("#d-to").min = today
 
 // ── 목적지 ──
 $("#dest-btn").onclick = () => $("#dest").classList.toggle("on");
-let SPOTS = [], MAX_SPOTS = 6;
-fetch("/api/trip/places").then((r) => r.json()).then((j) => {
-  for (const [name, at] of Object.entries(j.places)) { AT[name] = at; SPOTS.push(name); }
-  MAX_SPOTS = j.max_places;
-  if (state.trip === "tour") renderSpots();
-});
-
-// 여행지 모드는 공항 대신 갈 곳을 고른다. 짧은 일정(당일·주말)은 이 모드에 맞지 않아 감춘다.
-function setTour(on) {
-  for (const v of ["day", "weekend"]) {
-    const b = $(`[data-group="len"] [data-v="${v}"]`);
-    b.hidden = on;
-    if (on && state.len === v) $('[data-group="len"] [data-v="any"]').click();
-  }
-  $("#dest").classList.toggle("on", on);
-  on ? renderSpots() : showDest();
-}
-function renderSpots() {
-  const box = $("#dest"); box.innerHTML = "";
-  if (!SPOTS.length) return void ($("#dest-btn").textContent = "갈 곳을 불러오는 중…");
-  for (const name of SPOTS) {
-    const b = document.createElement("button");
-    b.textContent = name; b.setAttribute("aria-pressed", state.spots.has(name));
-    b.disabled = !state.spots.has(name) && state.spots.size >= MAX_SPOTS;
-    b.onclick = () => { if (!state.spots.delete(name)) state.spots.add(name); renderSpots(); };
-    box.appendChild(b);
-  }
-  while (box.children.length % 4) box.appendChild(document.createElement("span"));
-  $("#dest-btn").textContent = `갈 곳 [ ${[...state.spots].join(", ") || "모두 고르세요"} ]`;
-}
-function showDest() {
-  const names = [...state.dest];
-  $("#dest-btn").textContent = `목적지 [ ${names.length > 3 ? `${names.slice(0, 3).join(", ")} 외 ${names.length - 3}곳` : names.join(", ") || "어디든지"} ]`;
-  renderDest();
-}
 function renderDest() {
   const box = $("#dest"); box.innerHTML = "";
   for (const city of [null, ...CITY.keys()]) {
@@ -327,7 +273,9 @@ function renderDest() {
     b.onclick = () => {
       if (!city) { state.dest.clear(); box.classList.remove("on"); }
       else if (!state.dest.delete(city)) state.dest.add(city);
-      showDest();
+      const names = [...state.dest];
+      $("#dest-btn").textContent = `목적지 [ ${names.length > 3 ? `${names.slice(0, 3).join(", ")} 외 ${names.length - 3}곳` : names.join(", ") || "어디든지"} ]`;
+      renderDest();
     };
     box.appendChild(b);
   }
@@ -343,7 +291,7 @@ fetch("/api/airports").then((r) => r.json()).then((j) => {
   }
   JP.sort((a, b) => NAMES[a].localeCompare(NAMES[b], "ko"));
   for (const c of JP) CITY.set(NAMES[c], [...(CITY.get(NAMES[c]) || []), c]);
-  if (state.trip !== "tour") renderDest();
+  renderDest();
 });
 
 // ── 검색 ──
@@ -357,7 +305,6 @@ let result = null; // { all, rows, trips, params, carriers, at, soon }
 
 $("#go").onclick = async () => {
   if (!KR.length) return;
-  if (state.trip === "tour") return tour();
   const multi = state.trip === "multi", dest = [...state.dest].flatMap((c) => CITY.get(c));
   const p = new URLSearchParams({
     origins: KR.join(","), candidates: (state.dest.size > (multi ? 1 : 0) ? dest : JP).join(","),
@@ -399,139 +346,6 @@ $("#go").onclick = async () => {
     out.innerHTML = `<div class="panel msg">실패: ${String(e.message || e).replace(/</g, "&lt;")}</div>`;
   } finally { $("#go").disabled = false; }
 };
-
-// ── 여행지 모드 ── 갈 곳을 모두 도는 여정을 성격별로 추천한다.
-async function tour() {
-  const out = $("#out"), n = state.spots.size, fail = (m) => { out.innerHTML = '<div class="panel msg"></div>'; out.firstChild.textContent = m; };
-  if (!n) return fail("갈 곳을 하나 이상 고르세요.");
-  const p = new URLSearchParams({ origins: KR.join(","), places: [...state.spots].join(","),
-    date_from: today(), min_nights: Math.max(2, n), max_nights: Math.max(2, n) + 4 });
-  if (state.len === "range") { p.set("min_nights", $("#n-from").value); p.set("max_nights", $("#n-to").value); }
-  if (state.when === "range") {
-    if ($("#d-from").value) p.set("date_from", $("#d-from").value);
-    if ($("#d-to").value) p.set("date_to", $("#d-to").value);
-  }
-  if (state.when === "soon") { const d = new Date(today() + "T00:00:00"); d.setDate(d.getDate() + 30); p.set("date_to", iso(d.getFullYear(), d.getMonth(), d.getDate())); }
-  out.innerHTML = '<div class="panel msg">찾는 중…</div>';
-  $("#go").disabled = true;
-  try {
-    const r = await fetch("/api/trip?" + p), j = await r.json();
-    if (!r.ok) throw new Error(typeof j.detail === "string" ? j.detail : "조건을 다시 확인하세요.");
-    if (!j.trips.length) return fail("조건에 맞는 여정이 없습니다. 기간을 늘려 보세요.");
-    tapped.length = 0;
-    result = { carriers: j.carrier_names, rate: j.rate, multi: true };
-    out.innerHTML = "";
-    const cards = j.trips.map(({ style, others, ...x }) => {
-      const trips = [x, ...others];
-      for (const y of trips) { y.tour = true; y.path = [y.route[0], ...y.stops, y.route[3]]; }
-      const card = { style, trips };
-      card.el = tourCard(card);
-      out.append(card.el);
-      return card;
-    });
-    const at = j.latest_observed_at ? new Date(j.latest_observed_at).toLocaleString("ko-KR", { timeZone: "Asia/Seoul", month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : "-";
-    out.insertAdjacentHTML("beforeend", `<div class="foot" style="border:0">누르면 지도와 편명·시각을 확인합니다. 항공권은 ${at} 수집한 왕복 달력 가격의 합(추정)입니다. 이동비는 평상시 정가를 100엔=${Math.round(j.rate.krw_per_jpy * 100)}원으로 바꾼 어림값이고, 버스는 계절에 따라 쉴 수 있습니다. 공항에서 시내까지와 숙박비는 별도입니다.</div>`);
-    checkCards(cards, result);
-  } catch (e) { fail(`실패: ${e.message || e}`); } finally { $("#go").disabled = false; }
-}
-
-function tourCard({ style, trips: [x, ...rest], bad }) {
-  const el = section(tap(x), rest, (y) => tap(y), "같은 동선, 다른 날짜");
-  el.insertAdjacentHTML("afterbegin", `<div class="kind">${KIND[style](x)}${bad ? ' <span class="bad">비행 시각이 나쁨</span>' : ""}</div>`);
-  return el;
-}
-
-// 한 여정은 한 번만 묻는다. 못 받으면 null이고, 매진이라는 뜻이 아니다.
-const check = (x) => x.check ??= fetch("/api/trip/check?obs=" + x.obs_ids.join(","))
-  .then((r) => r.ok ? r.json() : null).catch(() => null).then((j) => (x.checked = j, j));
-const timeBad = (j) => [j?.out, j?.back].some((list) => list?.length && list.every((f) => f.ok === false));
-
-// 추천마다 구글에서 시각을 확인한다. 한밤 도착처럼 나쁘고 바꿔 탈 편도 없으면 같은 동선의 다음 날짜로
-// 바꾸고, 다 나쁘면 표시해서 맨 뒤로 보낸다. 사용자가 이미 펼친 것은 바꾸지 않는다.
-async function checkCards(cards, now) {
-  for (const card of cards) {
-    const { trips } = card, first = trips[0];
-    let good = null;
-    for (const x of trips.slice(0, 3)) {
-      const j = await check(x);
-      if (now !== result) return;
-      if (!timeBad(j)) { good = x; break; }
-    }
-    if (card.el.querySelector(".ov, .more:not([hidden])")) { paintCheck(card.el); continue; }
-    if (good) card.trips = [good, ...trips.filter((x) => x !== good)];
-    else card.bad = true;
-    const el = tourCard(card);
-    card.el.replaceWith(el); card.el = el;
-    if (card.bad) $("#out").insertBefore(el, $("#out > .foot"));
-  }
-}
-function paintCheck(el) {
-  el.querySelectorAll(".tap").forEach((t) => { const x = tapped[t.dataset.x], c = t.querySelector(".chk"); if (c) c.innerHTML = checkLine(x); });
-}
-const clock = (f, k) => f[k].slice(11) + (k === "arrives" && f.arrives.slice(0, 10) > f.departs.slice(0, 10) ? "(다음 날)" : "");
-const best = (list) => list.find((f) => f.ok !== false) || list[0];
-function checkLine(x) {
-  const j = x.checked;
-  if (j === undefined) return x.check ? "시각 확인 중…" : "시각 미확인";
-  if (!j || !(j.out.length + j.back.length)) return "시각 확인 못 함";
-  return [["가는 편", j.out], ["오는 편", j.back]].map(([word, list]) => {
-    if (!list.length) return `${word} 확인 못 함`;
-    const f = best(list);
-    return `<span class="${f.ok === false ? "bad" : ""}">${word} ${clock(f, "departs")}→${clock(f, "arrives")}${f.surcharge ? ` +${won(f.surcharge)}` : ""}</span>`;
-  }).join(" · ") + (j.checked && j.gap_amount > 10000 ? ` · <span class="bad">구글은 ${won(j.gap_amount)} 비쌈</span>` : "");
-}
-const KIND = {
-  cheap: () => "제일 싼 여정",
-  easy: () => "제일 편한 여정 <i>이동이 가장 짧음</i>",
-  bonus: (x) => `덤으로 ${x.extra.join(", ")}`,
-  odd: () => "괴랄한 여정",
-};
-
-function tourItem(x) {
-  const name = (c) => NAMES[c] || c, home = (c) => `${name(c)}<span class="s"> ${c}</span>`;
-  const mid = x.stops.map((c, i) => x.extra.includes(c) && x.stops.indexOf(c) === i ? `<u>${c}</u>` : c);
-  let why = "";
-  if (x.plain) {
-    const d = x.plain.estimate_amount - x.estimate_amount, m = x.ground.minutes - x.plain.ground.minutes;
-    const same = `같은 날 ${x.plain.stops[0]} 왕복으로 돌 때보다`;
-    why = `<span class="why">${same} <b>${wonAbout(Math.abs(d))} ${d >= 0 ? "싸고" : "비싸고"}</b> 이동은 ${m ? `${hours(Math.abs(m))} ${m > 0 ? "길어요" : "짧아요"}` : "같아요"}</span>`;
-  }
-  return `<div class="it"><span class="path">${home(x.route[0])} → ${mid.join(" → ")} → ${home(x.route[3])}</span>
-    <span class="s">${fmt(x.depart_date)} – ${fmt(x.last_date)} · ${nights(x.nights)} · ${airline(x.carrier)}</span>
-    <span class="s chk">${checkLine(x)}</span>
-    <span class="s">${x.route[0]}→${x.route[1]} ${won(x.amounts[0])} + ${x.route[2]}→${x.route[3]} ${won(x.amounts[1])}</span>
-    <span class="sum"><span class="p">${won(x.total_amount)}</span><span>+</span><span class="rail">현지 이동 약 ${won(x.ground.amount)} / ${hours(x.ground.minutes) || "0분"}</span></span>
-    <span class="est">= ${wonAbout(x.estimate_amount)}</span>${why}</div>`;
-}
-
-// 이동 구간과, 구글에서 확인한 편명·시각. 확인이 안 되면 매진이 아니라 "못 했다"고 쓰고 링크만 남긴다.
-function tourInfo(x, box) {
-  const icon = (k) => `<svg width="22" height="11" role="img" aria-label="${k}"><use href="#rail-${k === "신칸센" ? "fast" : k === "버스" ? "bus" : "local"}"/></svg>`;
-  box.innerHTML = `<div>${x.hops.map((h) => `<div class="ln"><span>${h.origin} → ${h.destination}</span><span class="s">${icon(h.kind)} ${h.kind} ${hours(h.minutes)} · 약 ${won(h.amount)}</span></div>`).join("")}</div>
-    <div class="fl"><span class="s">편명과 시각을 구글에서 확인하는 중…</span></div>
-    <div><a href="${x.google_url}" target="_blank" rel="noopener noreferrer">구글 항공권에서 열기</a></div>`;
-  const fl = box.querySelector(".fl");
-  check(x).then((j) => {
-    if (!box.isConnected) return;
-    paintCheck(box.closest(".panel"));
-    if (!j) { fl.innerHTML = '<span class="s">확인하지 못했습니다. 매진이라는 뜻은 아니니 구글에서 직접 보세요.</span>'; return; }
-    const line = (f, word, bad) => `<div class="ln"><span>${word} ${f.number} ${clock(f, "departs")} → ${clock(f, "arrives")}</span><span class="${f.ok === false ? "bad" : "s"}">${[f.ok === false && bad, f.surcharge > 0 && `+${won(f.surcharge)}`].filter(Boolean).join(" · ") || "최저가 편"}</span></div>`;
-    // 제일 싼 편, 그 시각이 나쁘면 시각이 괜찮은 가장 싼 편도 함께 보인다.
-    const show = (list, word, bad) => {
-      if (!list.length) return "";
-      const good = list.find((f) => f.ok !== false), pick = list[0].ok === false && good ? [list[0], good] : [list[0]];
-      return pick.map((f) => line(f, word, bad)).join("") + (list[0].ok === false && !good ? `<div class="bad">${word} 시각이 좋은 다른 편이 없습니다.</div>` : "");
-    };
-    let html = show(j.out, "가는 편", "한밤 도착, 전철 없음") + show(j.back, "오는 편", "공항에서 오래 기다림");
-    if (!j.checked) html += `<div class="s">${html ? "나머지 편은 " : ""}확인하지 못했습니다. 매진이라는 뜻은 아니니 구글에서 직접 보세요.</div>`;
-    else if (j.gap_amount !== null) {
-      const g = j.gap_amount;
-      html += Math.abs(g) <= 1000 ? '<div class="s">방금 구글 왕복 가격과 맞춰 보니 같습니다.</div>'
-        : `<div class="${g > 10000 ? "bad" : "s"}">방금 구글 왕복 가격은 우리 관측보다 ${won(Math.abs(g))} ${g > 0 ? "비쌉니다" : "쌉니다"}.</div>`;
-    }
-    fl.innerHTML = html;
-  });
-}
 
 // 다구간은 철도비까지 더한 예상가로 비교한다.
 const cost = (x) => x.estimate_amount ?? x.total_amount;
@@ -594,7 +408,6 @@ function otherTitle(x) {
 }
 
 function item(x, title) {
-  if (x.tour) return tourItem(x);
   const when = `${fmt(x.depart_date)} – ${fmt(x.last_date)}`;
   const info = `${nights(x.nights)} · ${airline(x.carrier)}`;
   const same = x.same_price_returns;
@@ -692,7 +505,7 @@ const AT = {
 };
 
 function tripMap(x) {
-  const r = x.path || x.route, W = 280, H = innerWidth <= 480 ? 210 : 280;
+  const r = x.route, W = 280, H = innerWidth <= 480 ? 210 : 280;
   if (r.some((c) => !AT[c])) return "";
   const merc = ([lon, lat]) => [lon * R0, -Math.log(Math.tan(Math.PI / 4 + lat * R0 / 2))];
   const all = r.map((c) => merc(AT[c])), axis = (i) => all.map((p) => p[i]);
@@ -713,23 +526,9 @@ function tripMap(x) {
   };
   const leg = (d, color) => `<path class="leg" d="${d}" style="stroke:${color}"/>`;
   const names = r.map((c) => NAMES[c] || c);
-  // 여행지 모드는 가까운 곳이 여럿이라 오른쪽·왼쪽·위·아래 가운데 비는 자리에 이름을 쓴다.
-  const taken = P.map(([a, b]) => [a - 4, b - 4, a + 4, b + 4]);
-  const spot = (name, a, b) => {
-    const w = name.length * 12, tries = [[9, 4, "start"], [-9, 4, "end"], [0, -9, "middle"], [0, 18, "middle"], [9, -9, "start"], [-9, 18, "end"], [9, 18, "start"], [-9, -9, "end"]];
-    const at = ([x, y, side]) => { const l = a + x - (side === "end" ? w : side === "middle" ? w / 2 : 0); return [l, b + y - 10, l + w, b + y + 2]; };
-    const hit = (q) => taken.filter((t) => q[0] < t[2] && t[0] < q[2] && q[1] < t[3] && t[1] < q[3]).length;
-    const pick = tries.reduce((m, t) => hit(at(t)) < hit(at(m)) ? t : m);
-    taken.push(at(pick));
-    return pick;
-  };
   const dots = r.map((c, i) => {
     if (r.indexOf(c) !== i) return "";
     const [a, b] = P[i];
-    if (x.path) {
-      const name = names.indexOf(names[i]) === i ? names[i] : "", [dx, dy, side] = spot(name, a, b);
-      return `<circle cx="${a}" cy="${b}" r="3.5" fill="var(--bg)" stroke="var(--fg)" stroke-width="2"/><text x="${a + dx}" y="${b + dy}" text-anchor="${side}">${name}</text>`;
-    }
     // 바로 오른쪽에 다른 도시가 붙어 있으면 이름이 겹치므로 왼쪽에 쓴다.
     const left = a < W / 2 - 1 || P.some(([c, d]) => c > a + 1 && c - a < 60 && Math.abs(d - b) < 14);
     return `<circle cx="${a}" cy="${b}" r="4" fill="var(--bg)" stroke="var(--fg)" stroke-width="2"/>
@@ -798,7 +597,7 @@ async function loadHistory(x, box) {
     const low = Math.min(...priced.map((d) => d.amount)), over = x.total_amount - low;
     const span = (new Date(days.at(-1).day) - new Date(days[0].day)) / 864e5 + 1;
     const since = span >= j.window_days - 1 ? "최근 2주" : `${fmt(days[0].day)}부터`;
-    html = `<div><span>${since} ${x.rail || x.tour ? "항공권 " : ""}최저 ${won(low)} · ${over > 0 ? `지금은 ${won(over)} 비쌈` : "지금이 최저"}</span><span class="read"></span></div>${chart(days, box.parentElement.clientWidth - 24)}`;
+    html = `<div><span>${since} ${x.rail ? "항공권 " : ""}최저 ${won(low)} · ${over > 0 ? `지금은 ${won(over)} 비쌈` : "지금이 최저"}</span><span class="read"></span></div>${chart(days, box.parentElement.clientWidth - 24)}`;
   }
   if (o) {
     const who = `${o.carrier ? result.carriers[o.carrier] : "전체 항공사"} 왕복, 출발 ${o.days_from}일${o.days_to > 999 ? " 이상" : `~${o.days_to}일`} 전 기준. 1만원 넘게 움직여야 비싸짐·싸짐으로 침`;
@@ -877,9 +676,8 @@ function toggleTrip(el) {
   document.querySelectorAll(".ov").forEach((o) => { o.previousElementSibling.setAttribute("aria-expanded", false); o.remove(); });
   if (open) return;
   const x = tapped[el.dataset.x], ov = document.createElement("div");
-  ov.className = "ov"; ov.innerHTML = tripMap(x) + tripDays(x) + (x.tour ? '<div class="more-info"></div>' : "") + '<div class="hist"></div>';
-  el.after(ov); loadHistory(x, ov.lastElementChild);
-  if (x.tour) tourInfo(x, ov.querySelector(".more-info")); el.setAttribute("aria-expanded", true);
+  ov.className = "ov"; ov.innerHTML = tripMap(x) + tripDays(x) + '<div class="hist"></div>';
+  el.after(ov); loadHistory(x, ov.lastElementChild); el.setAttribute("aria-expanded", true);
   const map = ov.querySelector(".map");
   // 처음엔 다 그려진 채로 두고, 올릴 때마다 처음부터 다시 그린다. 누름은 재생 중이면 끊지 않는다.
   if (map) {

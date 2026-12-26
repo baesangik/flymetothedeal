@@ -130,3 +130,9 @@ def test_google_url_matches_the_screens_seen_on_20261227():
         [("2027-05-11", "ICN", "HND"), ("2027-05-18", "NGO", "GMP")], "MM"
     ) == ("https://www.google.com/travel/flights/search?tfs=CBwQAhokEgoyMDI3LTA1LTExKAAyAk1NagcIARIDSUNO"
           "cgcIARIDSE5EGiQSCjIwMjctMDUtMTgoADICTU1qBwgBEgNOR09yBwgBEgNHTVBAAUgBmAED&hl=ko&gl=KR&curr=KRW")
+
+
+def test_route_page_is_separate_from_the_front_page(web_client):
+    page, front = web_client.get("/route"), web_client.get("/").text
+    assert page.status_code == 200 and "/api/trip/check" in page.text
+    assert "/api/trip" not in front and "여행지" not in front

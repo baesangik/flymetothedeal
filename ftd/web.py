@@ -25,6 +25,7 @@ from ftd import db, flightcheck, history, itinerary, rail, trip
 
 INDEX_HTML = Path(__file__).with_name("fly.html")
 CLASSIC_HTML = Path(__file__).with_name("web.html")
+ROUTE_HTML = Path(__file__).with_name("route.html")
 
 CARRIER_NAMES = {
     "LJ": "진에어",
@@ -446,6 +447,11 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
     @app.get("/classic", response_class=HTMLResponse, include_in_schema=False)
     async def classic() -> str:
         return CLASSIC_HTML.read_text(encoding="utf-8")
+
+    @app.get("/route", response_class=HTMLResponse, include_in_schema=False)
+    async def route() -> str:
+        """여행 동선 추천 시제품. 첫 화면과 섞지 않고 주소로만 연다."""
+        return ROUTE_HTML.read_text(encoding="utf-8")
 
     @app.get("/api/health")
     async def health() -> dict[str, Any]:
