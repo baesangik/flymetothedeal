@@ -33,7 +33,7 @@
 
 지금 만들지 않는 것:
 
-- 수집 CLI 외의 진입점, 지도 UI
+- 수집 CLI 외의 진입점(여행지로 여정을 추천하는 화면은 2026-12-27 사용자 요청으로 시제품을 넣었다)
 - OCR, LLM 파서 복구, 뉴스레터 자동 파싱(수동 입력은 `fare_override`)
 - deal score/percentile, 알림, "사라/기다려라" 같은 결론(어제 가격과 3일 뒤 확률만 보인다)
 - "나중에 필요할 것"을 위한 선행 추상화나 프레임워크
@@ -56,6 +56,8 @@
 | `ftd/itinerary.py` | 다구간 여정 조합. 순수함수 `search`(날짜 순서·같은 항공사 제약, 총액 오름차순)와 DB 로더 `load_fares`. `find_detours`는 다른 도시로 드나들고 철도로 목적지에 가는 편이 같은 날짜 직행보다 싼 일정(`/api/detours`, 화면의 「다른 도시 공항으로」) |
 | `ftd/history.py` | 쌓인 관측으로 어제 가격, 최근 2주 흐름(`/api/history`), 3일 뒤 확률을 낸다. 확률 표 `wait_odds`는 `bin/publish-db`가 오라클로 보내는 사본에만 적고 수집 DB에는 없다 |
 | `ftd/rail.py` / `ftd/rail.toml` | 다구간의 도시 사이 철도비 추정. 손으로 관리하는 정가표(시행일별)와 엔 환율. 관측이 아니므로 DB에 넣지 않고 항공 총액과 섞지 않는다 |
+| `ftd/trip.py` / `ftd/trip.toml` | 여정 추천 시제품(화면의 「여행지」, `/api/trip`). 갈 곳을 모두 도는 순서와 드나들 공항을 골라 성격별로 최대 4개 낸다. 표는 손으로 관리하는 관광지·이동비·공항 첫차/막차이고 관측이 아니다 |
+| `ftd/flightcheck.py` | 추천한 여정만 구글(fli)에서 편명·시각·가격을 확인(`/api/trip/check`). 결과를 DB에 넣지 않고, 0건을 매진으로 읽지 않는다. fli의 비공개 함수를 쓰므로 버전을 고정한다. 에어로케이·이스타는 구글에서 찾지 못했다(2026-12-27) |
 | `ftd/web.py` / `ftd/fly.html` / `ftd/web.html` | 저장된 가격과 여정 조합을 읽기 전용으로 조회하는 FastAPI. `/`는 단순 최저가탐색 화면(`fly.html`, fly.kyabe.me), `/classic`은 상세 조회 화면(`web.html`) |
 | `tests/` | 단위·계약 테스트 |
 | `tests/fixtures/raw/` | 실제 응답을 저장한 테스트 fixture |

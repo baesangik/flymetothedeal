@@ -5,6 +5,7 @@ description = "한일 항공권 가격 수집기 (Step 1: 수집기만)"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.116,<0.117",
+    "flights==0.11.1",
     "playwright>=1.55,<2",
     "uvicorn>=0.35,<1",
 ]

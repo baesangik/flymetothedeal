@@ -21,7 +21,7 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
 
-from ftd import db, history, itinerary, rail
+from ftd import db, flightcheck, history, itinerary, rail, trip
 
 INDEX_HTML = Path(__file__).with_name("fly.html")
 CLASSIC_HTML = Path(__file__).with_name("web.html")
@@ -417,6 +417,7 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
     app.state.db_path = Path(db_path)
     app.state.holidays = {}  # 나라 → (다시 받을 시각, {날짜: 이름})
     app.state.rate = (0.0, rail.fallback_rate())  # (다시 받을 시각, 엔 환율)
+    app.state.checker = flightcheck.Checker()
 
     def current_rate() -> rail.Rate:
         """엔 환율. 하루 한 번 받고, 실패하면 가진 값을 그대로 쓴다."""
@@ -1253,6 +1254,157 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
                 weekend_only=weekend, touch=touch, outside=outside)]
         add_yesterday(rows)
         return {"detours": rows, "rate": {"krw_per_jpy": rate.krw_per_jpy, "day": rate.day}}
+
+    @app.get("/api/trip/places")
+    def trip_places() -> dict[str, Any]:
+        """여정 추천에서 고를 수 있는 곳 → [경도, 위도]."""
+        return {"places": trip.places(), "max_places": trip.MAX_PLACES}
+
+    @app.get("/api/trip")
+    def trip_plans(
+        origins: Annotated[str, Query(description="쉼표로 구분한 출발·복귀 공항")],
+        places: Annotated[str, Query(description="쉼표로 구분한, 꼭 갈 곳")],
+        date_from: Annotated[date | None, Query(description="항공편 출발일 시작")] = None,
+        date_to: Annotated[date | None, Query(description="항공편 출발일 끝")] = None,
+        min_nights: Annotated[int, Query(ge=0, le=30)] = 3,
+        max_nights: Annotated[int, Query(ge=0, le=30)] = 7,
+    ) -> dict[str, Any]:
+        """갈 곳을 모두 도는 여정을 성격별로 최대 4개 추천한다.
+
+        드나드는 공항과 도는 순서까지 고른다. ``total_amount``는 항공권만이고 현지 이동비는
+        ``ground``에 어림값으로 따로 싣는다. ``plain``은 같은 날짜에 같은 곳을 도는 보통 왕복이다.
+        """
+        if max_nights < min_nights:
+            raise HTTPException(status_code=422, detail="max_nights가 min_nights보다 작습니다.")
+        homes = _normalize_iata_list(origins, "origins")
+        wanted = [name.strip() for name in places.split(",") if name.strip()]
+        rate = current_rate()
+        try:
+            legs = tuple(
+                itinerary.LegQuery(*pair, date_from=date_from, date_to=date_to)
+                for home in homes for gate in trip.gateways()
+                for pair in ((home, gate), (gate, home))
+            )
+            with closing(_readonly_connection(app.state.db_path)) as conn:
+                fares = itinerary.load_fares(
+                    conn, itinerary.JourneyQuery(legs=legs, _allow_ground_gaps=True))
+            picks = trip.recommend(trip.find_plans(
+                fares, homes, wanted, today=date.today(), krw_per_jpy=rate.krw_per_jpy,
+                min_nights=min_nights, max_nights=max_nights))
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=503, detail="가격 DB가 아직 없습니다.") from exc
+        except (itinerary.QueryError, trip.TripError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except sqlite3.Error as exc:
+            raise HTTPException(
+                status_code=503, detail=f"가격 DB를 읽을 수 없습니다: {exc}"
+            ) from exc
+
+        def row(plan: trip.Plan) -> dict[str, Any]:
+            out, back = plan.out, plan.back
+            legs = [(out.travel_date.isoformat(), out.origin, out.destination),
+                    (back.travel_date.isoformat(), back.origin, back.destination)]
+            return {
+                "depart_date": legs[0][0],
+                "last_date": legs[1][0],
+                "nights": plan.nights,
+                "carrier": out.carrier,
+                "route": [out.origin, out.destination, back.origin, back.destination],
+                "stops": list(plan.route.stops),
+                "extra": list(plan.extra),
+                "hops": [{"origin": h.origin, "destination": h.destination, "yen": h.yen,
+                          "amount": rail.Link(h.yen, h.minutes, h.kind).won(rate.krw_per_jpy),
+                          "minutes": h.minutes, "kind": h.kind} for h in plan.route.hops],
+                "ground": {"amount": plan.ground, "yen": plan.route.yen,
+                           "minutes": plan.route.minutes},
+                "amounts": [out.amount, back.amount],
+                "obs_ids": [out.obs_id, back.obs_id],
+                "observed_at": min(filter(None, (out.observed_at, back.observed_at)), default=None),
+                "total_amount": plan.air,
+                "estimate_amount": plan.estimate,
+                "google_url": flightcheck.google_url(legs, out.carrier),
+            }
+
+        rows = [{
+            "style": pick.style, **row(pick.plan),
+            "plain": row(pick.plain) if pick.plain else None,
+            "others": [row(plan) for plan in pick.others],
+        } for pick in picks]
+        observed = [f.observed_at for f in fares if f.observed_at]
+        return {
+            "trips": rows,
+            "rate": {"krw_per_jpy": rate.krw_per_jpy, "day": rate.day},
+            "carrier_names": CARRIER_NAMES,
+            "latest_observed_at": max(observed) if observed else None,
+        }
+
+    @app.get("/api/trip/check")
+    def trip_check(
+        obs: Annotated[str, Query(pattern=r"^\d{1,12},\d{1,12}$",
+                                  description="여정의 obs_ids(가는 편,오는 편)")],
+    ) -> dict[str, Any]:
+        """여정 1건의 편명·시각·가격을 구글에서 확인한다.
+
+        관측 번호만 받는다. 아무 노선이나 대신 찾아 주는 통로가 되지 않게 하려는 것이다.
+        ``checked``가 거짓이면 확인하지 못한 것이지 매진이 아니다.
+        """
+        ids = [int(i) for i in obs.split(",")]
+        try:
+            with closing(_readonly_connection(app.state.db_path)) as conn:
+                found = {row["obs_id"]: row for row in conn.execute(
+                    "SELECT * FROM price_obs_on_sale WHERE obs_id IN (?, ?)", ids)}
+                if len(found) != 2:
+                    raise HTTPException(status_code=404, detail="지금 팔지 않는 관측입니다.")
+                out, back = found[ids[0]], found[ids[1]]
+                gates = trip.gateways()
+                if (out["carrier"] != back["carrier"] or out["destination"] not in gates
+                        or back["origin"] not in gates or out["travel_date"] > back["travel_date"]):
+                    raise HTTPException(status_code=422, detail="한 여정의 두 구간이 아닙니다.")
+
+                def ours(origin: str, destination: str, day: str) -> int | None:
+                    return conn.execute(
+                        "SELECT min(amount) FROM price_obs_on_sale WHERE carrier = ? AND origin = ?"
+                        " AND destination = ? AND travel_date = ? AND trip_type IN ('RT_OUT', 'RT_IN')"
+                        " AND currency = 'KRW'",
+                        (out["carrier"], origin, destination, day)).fetchone()[0]
+
+                days = out["travel_date"], back["travel_date"]
+                pairs = [(out["origin"], out["destination"]), (back["destination"], back["origin"])]
+                known = {
+                    (home, city): (ours(home, city, days[0]), ours(city, home, days[1]))
+                    for home, city in pairs
+                }
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=503, detail="가격 DB가 아직 없습니다.") from exc
+        except sqlite3.Error as exc:
+            raise HTTPException(status_code=503, detail=f"가격 DB를 읽을 수 없습니다: {exc}") from exc
+
+        found, gaps, why = {}, [], None
+        for pair in dict.fromkeys(pairs):
+            try:
+                found[pair] = app.state.checker.round_trip(out["carrier"], *pair, *days)
+            except flightcheck.Unavailable as exc:
+                why = str(exc)
+                continue
+            if all(known[pair]):
+                gaps.append(min(f.price for f in found[pair][1]) - sum(known[pair]))
+
+        def leg(flights: list[flightcheck.Flight], judge, airport: str, at: str) -> list[dict[str, Any]]:
+            low = min(f.price for f in flights)
+            return [{"number": f.number, "departs": f.departs, "arrives": f.arrives,
+                     "surcharge": f.price - low, "ok": judge(airport, getattr(f, at)[11:])}
+                    for f in flights]
+
+        return {
+            "checked": len(found) == len(set(pairs)),
+            "reason": why,
+            "out": leg(found[pairs[0]][0], trip.arrival_ok, pairs[0][1], "arrives")
+            if pairs[0] in found else [],
+            "back": leg(found[pairs[1]][1], trip.departure_ok, pairs[1][1], "departs")
+            if pairs[1] in found else [],
+            # 같은 항공사 왕복 총액이 우리 관측의 합과 얼마나 다른지. 가장 크게 어긋난 값이다.
+            "gap_amount": max(gaps, key=abs) if gaps else None,
+        }
 
     return app
 
