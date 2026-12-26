@@ -79,9 +79,13 @@
     font-size: 13px; font-variant-numeric: tabular-nums; }
   .hist:empty { display: none; }
   .hist > div { display: flex; flex-wrap: wrap; gap: 2px 8px; }
-  .hist svg { display: block; width: 100%; height: 84px; margin: 6px 0; touch-action: pan-y; }
+  .hist svg { display: block; width: 100%; height: 92px; margin: 6px 0; touch-action: pan-y; }
   .hist text { font-size: 11px; fill: var(--mute); }
-  .hist .read { margin-left: auto; color: var(--mute); }
+  .hist text.on { fill: var(--fg); font-weight: 700; }
+  .hist .d { stroke: var(--p0); stroke-width: 1; opacity: .28; }
+  .hist .d.on { stroke-width: 3; opacity: .85; }
+  .hist .miss { fill: none; stroke: var(--fg); stroke-width: 2; }
+  .hist .read { min-width: 140px; min-height: 1.4em; margin-left: auto; color: var(--mute); text-align: right; }
   .al { width: 16px; height: 16px; margin-right: 5px; vertical-align: -3px; outline: 1px solid var(--line); outline-offset: -1px; }
   .other-h { padding: 9px 12px; border-bottom: 1px solid var(--line); font-size: 13px; font-weight: 700; }
   .save { grid-column: 1 / -1; text-align: right; color: var(--rail); font-size: 13px; }
@@ -586,7 +590,7 @@ async function loadHistory(x, box) {
     j = await r.json();
   } catch { return; }
   if (!box.isConnected) return;
-  const days = j.days, priced = days.filter((d) => d.amount), o = j.odds;
+  const days = j.days.length ? everyDay(j.days) : [], priced = days.filter((d) => d.amount), o = j.odds;
   let html = "";
   if (days.length > 1 && priced.length) {
     const low = Math.min(...priced.map((d) => d.amount)), over = x.total_amount - low;
@@ -602,35 +606,68 @@ async function loadHistory(x, box) {
   const svg = box.querySelector("svg"), read = box.querySelector(".read");
   if (!svg) return;
   // 가까운 날에 달라붙는다. 손을 떼면 지워진다.
-  const dots = [...svg.querySelectorAll("[data-i]")];
-  svg.onpointermove = svg.onpointerdown = (e) => {
-    const at = e.clientX - svg.getBoundingClientRect().left;
-    const near = dots.reduce((a, b) => Math.abs(b.dataset.x - at) < Math.abs(a.dataset.x - at) ? b : a);
-    const d = days[near.dataset.i], line = svg.querySelector(".cross");
-    line.setAttribute("x1", near.dataset.x); line.setAttribute("x2", near.dataset.x); line.style.display = "";
-    read.textContent = `${fmt(d.day)} ${d.amount ? won(d.amount) : "매진"}`;
+  const lines = [...svg.querySelectorAll(".d")];
+  const pick = (near) => {
+    svg.querySelectorAll(".on").forEach((el) => el.classList.remove("on"));
+    read.textContent = "";
+    if (!near) return;
+    near.classList.add("on");
+    svg.querySelector(`[data-l="${near.dataset.i}"]`).classList.add("on");
+    const d = days[near.dataset.i];
+    read.textContent = `${fmt(d.day)} ${dayPrice(d)}`;
   };
-  svg.onpointerleave = () => { read.textContent = ""; svg.querySelector(".cross").style.display = "none"; };
+  svg.onpointermove = svg.onpointerdown = (e) => {
+    const box = svg.getBoundingClientRect(), at = (e.clientX - box.left) / box.width * svg.viewBox.baseVal.width;
+    pick(lines.reduce((a, b) => Math.abs(b.dataset.x - at) < Math.abs(a.dataset.x - at) ? b : a));
+  };
+  svg.onpointerleave = () => pick(null);
 }
 
+// 관측이 없는 날도 자리를 차지하게 채운다. 하루 간격이 늘 같아야 기울기가 거짓말을 하지 않는다.
+function everyDay(days) {
+  const known = new Map(days.map((d) => [d.day, d])), out = [];
+  for (let t = Date.parse(days[0].day); t <= Date.parse(days.at(-1).day); t += 864e5) {
+    const day = new Date(t).toISOString().slice(0, 10);
+    out.push(known.get(day) || { day, missing: true });
+  }
+  return out;
+}
+
+const dayPrice = (d) => d.missing ? "수집 못 함" : d.amount ? won(d.amount) : "매진";
+
 function chart(days, W) {
-  const H = 84, T = 8, B = 62, at = (d) => new Date(d.day).getTime(), t0 = at(days[0]), t1 = at(days.at(-1));
+  const H = 92, T = 8, B = 66, P = 18, n = days.length - 1;
   const a = days.filter((d) => d.amount).map((d) => d.amount), mid = (Math.min(...a) + Math.max(...a)) / 2;
   // 몇백 원 출렁임이 널뛰기로 보이지 않게 세로 폭은 최소 2만원이다.
   const half = Math.max(10000, (Math.max(...a) - Math.min(...a)) / 2);
-  const px = (d) => 6 + (at(d) - t0) / (t1 - t0) * (W - 12), py = (n) => T + (mid + half - n) / (2 * half) * (B - T);
-  let path = "", pen = "M";
-  for (const d of days) { if (!d.amount) { pen = "M"; continue; } path += `${pen}${px(d)},${py(d.amount)}`; pen = "L"; }
-  const dots = days.map((d, i) => {
-    const x = px(d), on = `data-i="${i}" data-x="${x}"`;
-    return d.amount ? `<circle ${on} cx="${x}" cy="${py(d.amount)}" r="4" fill="var(--p0)" stroke="var(--bg)" stroke-width="2"/>`
-      : `<text ${on} x="${x}" y="${B}" text-anchor="${i ? i === days.length - 1 ? "end" : "middle" : "start"}">매진</text>`;
-  }).join("");
-  const label = days.map((d) => `${fmt(d.day)} ${d.amount ? won(d.amount) : "매진"}`).join(", ");
-  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="날짜별 가격: ${label}">
-    <line class="cross" y1="0" y2="${B + 4}" stroke="var(--mute)" style="display:none"/>
-    <path d="${path}" fill="none" stroke="var(--p0)" stroke-width="2" stroke-linejoin="round"/>${dots}
-    <text x="0" y="${H - 3}">${fmt(days[0].day)}</text><text x="${W}" y="${H - 3}" text-anchor="end">${fmt(days.at(-1).day)}</text></svg>`;
+  const px = (i) => P + i / n * (W - 2 * P), py = (v) => T + 4 + (mid + half - v) / (2 * half) * (B - T - 12);
+  // 빠진 날은 선을 끊거나 꺾지 않고, 앞뒤 관측을 이은 선이 그날을 지나는 곳에 ×만 찍는다.
+  const cross = (i) => {
+    let l = i, r = i;
+    while (days[l].missing) l--;
+    while (days[r].missing) r++;
+    const [from, to] = [days[l].amount, days[r].amount];
+    return from && to ? py(from + (to - from) * (i - l) / (r - l)) : B - 4;
+  };
+  let path = "", pen = "M", grid = "", marks = "", labels = "";
+  days.forEach((d, i) => {
+    const x = px(i), [, m, day] = d.day.split("-").map(Number);
+    grid += `<line class="d" data-i="${i}" data-x="${x}" x1="${x}" x2="${x}" y1="0" y2="${B + 6}"/>`;
+    labels += `<text data-l="${i}" x="${i ? x : x - 4}" y="${H - 4}" text-anchor="middle">${!i || day === 1 ? `${m}/${day}` : day}</text>`;
+    if (d.missing) {
+      const y = cross(i);
+      marks += `<path class="miss" d="M${x - 4},${y - 4}l8,8m0,-8l-8,8"/>`;
+    } else if (d.amount) {
+      path += `${pen}${x},${py(d.amount)}`; pen = "L";
+      marks += `<circle cx="${x}" cy="${py(d.amount)}" r="4" fill="var(--p0)" stroke="var(--bg)" stroke-width="2"/>`;
+    } else {
+      pen = "M";
+      marks += `<text x="${x}" y="${B}" text-anchor="middle">매진</text>`;
+    }
+  });
+  const label = days.map((d) => `${fmt(d.day)} ${dayPrice(d)}`).join(", ");
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="날짜별 가격: ${label}">${grid}
+    <path d="${path}" fill="none" stroke="var(--p0)" stroke-width="2" stroke-linejoin="round"/>${marks}${labels}</svg>`;
 }
 
 function toggleTrip(el) {
