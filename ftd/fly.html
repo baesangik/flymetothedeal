@@ -81,6 +81,8 @@
   .num i { width: 9px; height: 9px; border: solid currentColor; border-width: 2px 0 0 2px; transform: translateY(2px) rotate(45deg); }
   .num button:last-child i { transform: translateY(-2px) rotate(225deg); }
   .bp { color: var(--mute); font-size: 13px; font-weight: 400; }
+  .bagc { padding: 2px 8px; background: var(--p2); font-size: 14px; }
+  .bagc svg { width: 13px; height: 13px; margin-right: 5px; vertical-align: -1.5px; }
   .bp svg, .bag label svg { width: 13px; height: 13px; margin-right: 3px; vertical-align: -1.5px; }
   .bag label svg { width: 16px; height: 16px; margin: 0; }
   #out { width: min(560px, 100%); margin-top: 16px; }
@@ -516,13 +518,16 @@ function item(x, title) {
   const tie = same.length ? `<span class="s">복귀 ${same.slice(0, 3).map(fmt).join(", ")}${same.length > 3 ? ` 외 ${same.length - 3}일` : ""}도 같은 가격</span>` : "";
   const path = x.route.length > 3 ? `${x.route[0]}→${x.route[1]}, ${x.route.at(-2)}→${x.route.at(-1)}` : x.route.join("→");
   const route = `<span class="s">${path}</span>`;
-  const split = x.rail || result.multi || x.bag_amount;
-  const legs = split ? `<span class="s">가는 편 ${won(x.amounts[0])} + 오는 편 ${won(x.amounts[1])}${x.bag_amount ? ` + 수하물 ${won(x.bag_amount)}` : ""}</span>` : "";
-  const bagPart = x.bag_amount === undefined ? "" : ` <span class="bp">(<svg role="img" aria-label="위탁수하물"><use href="#bag"/></svg>${x.bag_amount ? won(x.bag_amount) : "포함"})</span>`;
-  const price = `<span class="p">${won(x.total_amount + (x.bag_amount || 0))}${bagPart}</span>`;
-  const sum = x.rail ? `<span class="sum">${price}<span>+</span><span class="rail"><svg role="img" aria-label="${x.rail.kind}"><use href="#rail-${x.rail.kind === "신칸센" ? "fast" : "local"}"/></svg>약 ${won(x.rail.amount)} / ${hours(x.rail.minutes)}</span></span>
-    <span class="est">= ${wonAbout(x.estimate_amount)}</span>` : "";
-  const was = x.yesterday_amount ? `<span class="y${sum ? " full" : ""}">어제 ${sum || x.bag_amount ? "항공권 " : ""}${won(x.yesterday_amount)}</span>` : "";
+  const legs = x.rail || result.multi ? `<span class="s">가는 편 ${won(x.amounts[0])} + 오는 편 ${won(x.amounts[1])}${x.rail && x.bag_amount ? ` + 수하물 ${won(x.bag_amount)}` : ""}</span>` : "";
+  // 수하물은 철도비처럼 "+ 얼마 = 최종가"로 쓴다. 철도비와 겹치면 항공권에 합쳐 괄호로 붙인다.
+  const bagIcon = '<svg role="img" aria-label="위탁수하물"><use href="#bag"/></svg>', onlyBag = x.bag_amount && !x.rail;
+  const paren = x.bag_amount === undefined || onlyBag ? "" : ` <span class="bp">(${bagIcon}${x.bag_amount ? won(x.bag_amount) : "포함"})</span>`;
+  const price = `<span class="p">${won(x.total_amount + (x.rail && x.bag_amount || 0))}${paren}</span>`;
+  const plus = x.rail ? `<span class="rail"><svg role="img" aria-label="${x.rail.kind}"><use href="#rail-${x.rail.kind === "신칸센" ? "fast" : "local"}"/></svg>약 ${won(x.rail.amount)} / ${hours(x.rail.minutes)}</span>`
+    : onlyBag ? `<span class="bagc">${bagIcon}${won(x.bag_amount)}</span>` : "";
+  const sum = plus && `<span class="sum">${price}<span>+</span>${plus}</span>
+    <span class="est">= ${(x.rail ? wonAbout : won)(x.estimate_amount)}</span>`;
+  const was = x.yesterday_amount ? `<span class="y${sum ? " full" : ""}">어제 ${sum ? "항공권 " : ""}${won(x.yesterday_amount)}</span>` : "";
   const save = x.saving_amount ? `<span class="save">같은 날 직행 ${won(x.direct_amount)}보다 약 ${wonAbout(x.saving_amount)} 쌈</span>` : "";
   return `<div class="it"><span${sum ? ' style="grid-column:1/-1"' : ""}>${title ? `<b>${title}</b> ${route}` : when}</span>${sum ? "" : price}
     <span class="s${was && !sum ? " half" : ""}">${title ? `${when} · ${info}` : `${info} · ${path}`}</span>${sum ? "" : was}${legs}${tie}${sum}${was && sum ? was : ""}${save}</div>`;
@@ -543,7 +548,7 @@ function bagNote() {
   const { kg, unofficial } = result.bagNotes, by = new Map(), q = result.params;
   for (const [name, n] of Object.entries(kg)) by.set(n, [...(by.get(n) || []), name]);
   const [most, ...others] = [...by].sort((a, b) => b[1].length - a[1].length);
-  return `괄호는 ${q.get("people")}명이 위탁수하물 ${q.get("bags")}개를 나눠 낸 1인당 왕복 부담금이고 가격에 들어 있습니다. 온라인 사전구매 요금으로 어림했고 공항에서는 더 비쌉니다. 1개는 ${others.map(([n, names]) => `${names.join("·")} ${n}kg`).join(", ")}, 나머지 ${most[0]}kg.${unofficial.length ? ` ${unofficial.join("·")} 요금은 공식 페이지에서 확인하지 못했습니다.` : ""}`;
+  return `수하물 값은 ${q.get("people")}명이 위탁수하물 ${q.get("bags")}개를 나눠 낸 1인당 왕복 부담금이고, 순서와 달력은 이것까지 더한 최종가 기준입니다. 온라인 사전구매 요금으로 어림했고 공항에서는 더 비쌉니다. 1개는 ${others.map(([n, names]) => `${names.join("·")} ${n}kg`).join(", ")}, 나머지 ${most[0]}kg.${unofficial.length ? ` ${unofficial.join("·")} 요금은 공식 페이지에서 확인하지 못했습니다.` : ""}`;
 }
 
 // 첫 일정만 보이고 나머지는 접어 두는 묶음.
