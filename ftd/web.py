@@ -21,7 +21,7 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
 
-from ftd import db, flightcheck, history, itinerary, rail, trip
+from ftd import bag, db, flightcheck, history, itinerary, rail, trip
 
 INDEX_HTML = Path(__file__).with_name("fly.html")
 CLASSIC_HTML = Path(__file__).with_name("web.html")
@@ -406,6 +406,19 @@ def _stop_candidates(value: str) -> list[list[str]]:
         if codes:
             groups.append(codes)
     return groups
+
+
+def check_bags(people: int, bags: int) -> None:
+    if bags > people:
+        raise HTTPException(status_code=422, detail="bags는 people보다 클 수 없습니다.")
+
+
+def air_amounts(journey: itinerary.Journey, bags: int) -> dict[str, Any]:
+    """항공권만의 금액. 고를 때 얹은 수하물 몫은 빼서 ``bag_amount``로 가른다."""
+    amounts = [fare.amount - fare.bag_amount for fare in journey.fares]
+    share = sum(fare.bag_amount for fare in journey.fares)
+    return {"total_amount": sum(amounts), "amounts": amounts,
+            **({"bag_amount": share} if bags else {})}
 
 
 def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
@@ -991,6 +1004,10 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
         soon: Annotated[
             bool, Query(description="다구간에서 도시 짝마다 싼 날 대신 빠른 날을 남긴다")
         ] = False,
+        people: Annotated[int, Query(ge=1, le=bag.MAX_PEOPLE, description="일행 수(수하물을 나눌 사람)")] = 1,
+        bags: Annotated[
+            int, Query(ge=0, le=bag.MAX_PEOPLE, description="일행이 맡길 위탁수하물 수. 0이면 따지지 않는다")
+        ] = 0,
     ) -> dict[str, Any]:
         """목적지 1곳 왕복을 목적지·출발일마다 최저 1건씩 돌려준다.
 
@@ -1002,7 +1019,11 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
 
         ``trips``는 목적지를 통틀어 출발일·복귀일 짝마다의 최저 총액이다(달력용).
         ``multi``면 철도비까지 더한 예상가다.
+
+        ``bags``가 있으면 일행이 나눠 낸 1인당 수하물 부담금(왕복)을 더한 값으로 고르고,
+        ``bag_amount``에 따로 싣는다. ``estimate_amount``와 ``trips``에는 들어 있다.
         """
+        check_bags(people, bags)
         if touch:
             # 닿을 수 있는 날짜만 읽는다. 사용자가 정한 기간보다 넓히지는 않는다.
             reach = timedelta(days=max_nights)
@@ -1060,8 +1081,11 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
                     legs=tuple(legs.values()), _allow_ground_gaps=True
                 ))
             links, linked, rate = {}, set(), None
-            if multi:
+            if multi or bags:
                 rate = await asyncio.to_thread(current_rate)
+            if bags:
+                fares = bag.add_share(fares, people, bags, rate.krw_per_jpy)
+            if multi:
                 links = rail.links(candidate_codes, date.today())
                 linked = {code for pair in links for code in pair}
                 links |= {(code, code): rail.Link(0, 0, None) for code in candidate_codes}
@@ -1087,9 +1111,9 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
                 status_code=503, detail=f"가격 DB를 읽을 수 없습니다: {exc}"
             ) from exc
 
-        def with_rail(visits: tuple[str, ...], total: int) -> dict[str, Any]:
+        def with_extras(visits: tuple[str, ...], total: int) -> dict[str, Any]:
             if not multi:
-                return {}
+                return {"estimate_amount": total} if bags else {}
             link = links[visits]
             won = link.won(rate.krw_per_jpy)
             return {
@@ -1112,11 +1136,10 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
                                 day.isoformat() for day in low.same_price_returns
                             ],
                             "nights": low.air_journey.duration_days,
-                            "total_amount": low.air_journey.total_amount,
-                            **with_rail(visits, low.air_journey.total_amount),
+                            **air_amounts(low.air_journey, bags),
+                            **with_extras(visits, low.air_journey.total_amount),
                             "carrier": low.air_journey.carrier,
                             "route": list(low.path.points),
-                            "amounts": [fare.amount for fare in low.air_journey.fares],
                             "obs_ids": [fare.obs_id for fare in low.air_journey.fares],
                         }
                         for low in lows
@@ -1130,6 +1153,7 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
             ],
             "no_rail": [c for c in candidate_codes if c not in linked] if multi else [],
             "rate": {"krw_per_jpy": rate.krw_per_jpy, "day": rate.day} if rate else None,
+            "bag_notes": bag.notes(CARRIER_NAMES) if bags else None,
             "carrier_names": CARRIER_NAMES,
             "latest_observed_at": max(observed) if observed else None,
         }
@@ -1177,12 +1201,18 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
         outside: Annotated[
             bool, Query(description="들어가는 곳과 나오는 곳이 모두 목적지 밖인 것만")
         ] = False,
+        people: Annotated[int, Query(ge=1, le=bag.MAX_PEOPLE, description="일행 수(수하물을 나눌 사람)")] = 1,
+        bags: Annotated[
+            int, Query(ge=0, le=bag.MAX_PEOPLE, description="일행이 맡길 위탁수하물 수. 0이면 따지지 않는다")
+        ] = 0,
     ) -> dict[str, Any]:
         """목적지로 바로 가는 것보다, 다른 도시로 드나들며 철도를 타는 편이 싼 일정.
 
         목적지 도시마다 예상가가 낮은 순이다. ``saving_amount``는 날짜가 같은 직행 왕복
         최저가에서 철도비까지 더한 예상가를 뺀 값이다. 철도가 없는 목적지는 빠진다.
+        ``bags``가 있으면 직행과 우회 모두 1인당 수하물 부담금을 더해 견준다.
         """
+        check_bags(people, bags)
         if touch:
             reach = timedelta(days=max_nights)
             date_from = max(filter(None, (date_from, touch - reach)))
@@ -1207,6 +1237,8 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
             with closing(_readonly_connection(app.state.db_path)) as conn:
                 fares = itinerary.load_fares(
                     conn, itinerary.JourneyQuery(legs=legs, _allow_ground_gaps=True))
+            if bags:
+                fares = bag.add_share(fares, people, bags, rate.krw_per_jpy)
         except FileNotFoundError as exc:
             raise HTTPException(status_code=503, detail="가격 DB가 아직 없습니다.") from exc
         except itinerary.QueryError as exc:
@@ -1228,7 +1260,7 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
                 "last_date": journey.last_date.isoformat(),
                 "same_price_returns": [],
                 "nights": journey.duration_days,
-                "total_amount": journey.total_amount,
+                **air_amounts(journey, bags),
                 "rail": {
                     "amount": value.ground_amount,
                     "yen": sum(link.yen for link in rides),
@@ -1242,7 +1274,6 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
                 "carrier": journey.carrier,
                 # 드나드는 곳이 모두 목적지 밖이면 그 사이에 목적지를 끼운다.
                 "route": [out.origin, a, *([] if inside else [codes[0]]), b, back.destination],
-                "amounts": [fare.amount for fare in journey.fares],
                 "obs_ids": [fare.obs_id for fare in journey.fares],
                 "direct_obs_ids": [fare.obs_id for fare in value.direct.fares],
             }

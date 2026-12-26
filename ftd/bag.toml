@@ -1,0 +1,56 @@
+# 위탁수하물 1개의 편도 요금표. ftd/bag.py가 읽는다. 손으로 관리한다.
+#
+# 온라인 사전구매 가격이고 공항에서 사면 더 비싸다. 2026-12-27 조사.
+#   out  = 한국 출발 구간 [통화, 금액],  back = 일본 출발 구간
+#   kg   = 그 값에 맡길 수 있는 무게
+#   included = 가방이 이미 들어 있는 운임 종류(관측의 fare_class). "*"는 모든 운임.
+#              여기 없는 종류와 종류를 모르는 운임은 가방이 없는 것으로 본다.
+#   unofficial = 공식 페이지가 아니라 뉴스·비교 글에서 옮긴 값이 섞여 있다.
+
+# 제주항공 일본 출발 요금만 달러다. 유럽중앙은행 고시(2026-12-24).
+krw_per_usd = 1334.75
+
+[carriers.LJ]   # 진에어: 일본 노선은 모든 운임 15kg 포함
+kg = 15
+included = ["*"]
+
+[carriers.7C]   # 제주항공: 달력 최저가는 가방 없는 베이직으로 본다
+kg = 15
+out = ["KRW", 40000]
+back = ["USD", 40]
+
+[carriers.TW]   # 트리니티항공: 이벤트 운임만 가방이 없다. 일본 출발 요금은 못 찾아 한국 출발과 같게 둔다
+kg = 15
+included = ["SmartFare", "NormalFare", "BizFare"]
+out = ["KRW", 40000]
+back = ["KRW", 40000]
+unofficial = true
+
+[carriers.ZE]   # 이스타항공: 특가만 가방이 없다(일부 프로모션은 포함이지만 구분할 수 없다)
+kg = 15
+included = ["discount", "regular"]
+out = ["KRW", 45000]
+back = ["JPY", 4500]
+
+[carriers.BX]   # 에어부산: 특가 A/F만 가방이 없다(예약 응답의 freeBaggageWeightAd). 일본 출발 요금은 TW와 같은 사정
+kg = 15
+included = ["L", "S"]
+out = ["KRW", 37000]
+back = ["KRW", 37000]
+unofficial = true
+
+[carriers.MM]   # 피치항공: 첫 구간이 한국 출발이면 오는 편도 원화 요금이다. 최저가는 Minimum으로 본다
+kg = 20
+out = ["KRW", 31000]
+back = ["KRW", 31000]
+
+[carriers.ZG]   # 집에어: 모든 운임이 별도
+kg = 30
+out = ["KRW", 38100]
+back = ["JPY", 4000]
+
+[carriers.RF]   # 에어로케이: 최저가는 가방 없는 Ultra Lite로 본다
+kg = 15
+out = ["KRW", 50000]
+back = ["JPY", 5000]
+unofficial = true

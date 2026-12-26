@@ -116,6 +116,8 @@ class Fare:
     obs_id: int | None = None          # 근거 price_obs.obs_id
     override_id: int | None = None     # 근거 fare_override.override_id
     observed_at: str | None = None
+    fare_class: str | None = None      # 운임 종류를 알려 주는 항공사만(TW, ZE, BX)
+    bag_amount: int = 0                # amount에 얹은 1인당 위탁수하물 몫. ftd/bag.py만 채운다
 
     def __post_init__(self) -> None:
         if isinstance(self.amount, bool) or not isinstance(self.amount, int):
@@ -1356,7 +1358,10 @@ def merge_searches(results, *, sort: str, limit: int) -> JourneySearch:
 
 _OBS_SQL = """
 SELECT obs_id, observed_at, carrier, origin, destination, travel_date,
-       trip_type, point_of_sale, currency, price_kind, amount
+       trip_type, point_of_sale, currency, price_kind, amount,
+       CASE carrier WHEN 'TW' THEN json_extract(extras, '$.fareType')
+                    WHEN 'ZE' THEN json_extract(extras, '$.fareCategory')
+                    WHEN 'BX' THEN json_extract(extras, '$.cls') END AS fare_class
 FROM price_obs_on_sale
 WHERE amount IS NOT NULL
   AND currency = ? AND point_of_sale = ?
@@ -1414,6 +1419,7 @@ def load_fares(conn: sqlite3.Connection, query: JourneyQuery) -> list[Fare]:
                 source="collected",
                 obs_id=row["obs_id"],
                 observed_at=row["observed_at"],
+                fare_class=row["fare_class"],
             ))
 
     if "manual" in query.price_kinds:

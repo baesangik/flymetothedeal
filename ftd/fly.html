@@ -56,6 +56,33 @@
     letter-spacing: .3em; cursor: pointer; }
   #go:disabled { opacity: .5; cursor: progress; }
   .label { color: var(--mute); font-size: 13px; }
+
+  /* 위탁수하물: 체크하면 위로 말풍선이 떠서 "n명 중 n개"를 위아래 화살표로 고른다 */
+  #form { position: relative; z-index: 2; }
+  .bag { position: relative; display: flex; justify-content: center; align-items: center; gap: 10px;
+    border-bottom: 1px solid var(--line); }
+  .bag label { display: flex; align-items: center; gap: 8px; padding: 14px 0; cursor: pointer; }
+  .bag input { width: 18px; height: 18px; margin: 0; border: 1px solid currentColor; cursor: pointer; }
+  .bag input:checked { background: var(--fg); }
+  .bag input:checked::before { content: ""; display: block; width: 5px; height: 10px; margin: 1px auto 0;
+    border: solid var(--bg); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+  .bag input:focus-visible, .bag button:focus-visible, .num:focus-visible { outline: 2px solid var(--p0); outline-offset: 2px; }
+  #bag-sum { padding: 4px 8px; border: 1px solid var(--line); font-size: 13px; cursor: pointer; }
+  #bag-pop { position: absolute; bottom: calc(100% - 2px); left: 50%; transform: translateX(-50%); display: flex;
+    align-items: center; gap: 10px; padding: 10px 16px; border: 1px solid var(--fg); background: var(--bg); white-space: nowrap; }
+  #bag-pop::after { content: ""; position: absolute; left: 50%; bottom: -7px; width: 12px; height: 12px; margin-left: -6px;
+    background: var(--bg); border: solid var(--fg); border-width: 0 1px 1px 0; transform: rotate(45deg); }
+  .bag [hidden] { display: none !important; }
+  .num { display: grid; justify-items: center; font-variant-numeric: tabular-nums; }
+  .num b { font-size: 20px; line-height: 1.2; }
+  .num button { width: 44px; height: 30px; display: grid; place-items: center; cursor: pointer; }
+  .num button:hover { background: rgba(127,127,127,.12); }
+  .num button:disabled { opacity: .2; cursor: default; }
+  .num i { width: 9px; height: 9px; border: solid currentColor; border-width: 2px 0 0 2px; transform: translateY(2px) rotate(45deg); }
+  .num button:last-child i { transform: translateY(-2px) rotate(225deg); }
+  .bp { color: var(--mute); font-size: 13px; font-weight: 400; }
+  .bp svg, .bag label svg { width: 13px; height: 13px; margin-right: 3px; vertical-align: -1.5px; }
+  .bag label svg { width: 16px; height: 16px; margin: 0; }
   #out { width: min(560px, 100%); margin-top: 16px; }
   #out .panel + .panel { margin-top: 12px; }
   .msg { padding: 14px; color: var(--mute); }
@@ -195,12 +222,13 @@
   <symbol id="al-RF" viewBox="0 0 48 48"><path fill="#002554" d="M0 0h48v48H0z"/><path fill="#ffb81c" d="M0 38.700h18.400V48H0z"/><path fill="#fff" d="M22.300 18.700H29v11.700l9.800-11.700H47L35.300 32.600 48 47.300v.700h-8.100L29 35.300V48h-6.700z"/></symbol>
   <!-- 철도 아이콘. 직접 그린 것으로 특정 회사 로고가 아니다. -->
   <symbol id="rail-fast" viewBox="0 0 44 22"><path fill="currentColor" fill-rule="evenodd" d="M0 3h20c9 0 17 5 23 11 2 2 1 4-2 4H0zM3 7v4h4V7zM10 7v4h4V7zM17 7v4h4V7zM25 7.500v3.500h7c-2-1.600-4.400-2.800-7-3.500z"/><path fill="currentColor" d="M0 20h40v2H0z"/></symbol>
+  <symbol id="bag" viewBox="0 0 16 16"><path fill="currentColor" fill-rule="evenodd" d="M5 0h6v4h3v10h-1.500v2h-2v-2h-5v2h-2v-2H2V4h3zM6.500 1.500V4h3V1.500zM5 6.500v5h1.500v-5zM9.500 6.500v5H11v-5z"/></symbol>
   <symbol id="rail-local" viewBox="0 0 44 22"><path fill="currentColor" fill-rule="evenodd" d="M2 2h36q4 0 4 4v12H2zM6 6v5h6V6zM15 6v5h6V6zM24 6v5h6V6zM33 6v5h6V6z"/><path fill="currentColor" d="M0 20h44v2H0z"/></symbol>
 </svg>
 <svg id="globe" aria-hidden="true"></svg>
 <main>
   <h1>최저가탐색</h1>
-  <div class="panel">
+  <div class="panel" id="form">
     <div class="row" data-group="trip">
       <button data-v="round" aria-pressed="true">왕복</button>
       <button data-v="multi">다구간</button>
@@ -226,6 +254,16 @@
       <button id="dest-btn">목적지 [ 어디든지 ]</button>
     </div>
     <div class="dest" id="dest"></div>
+    <div class="bag" id="bag-row">
+      <label><input type="checkbox" id="bag-on"><svg aria-hidden="true"><use href="#bag"/></svg>위탁수하물</label>
+      <button id="bag-sum" aria-expanded="false" aria-controls="bag-pop" hidden></button>
+      <div id="bag-pop" role="group" aria-label="위탁수하물 인원과 개수" hidden>
+        <div class="num" data-k="people" role="spinbutton" tabindex="0" aria-label="인원"><button tabindex="-1" aria-label="인원 늘리기"><i></i></button><b></b><button tabindex="-1" aria-label="인원 줄이기"><i></i></button></div>
+        <span>명 중</span>
+        <div class="num" data-k="bags" role="spinbutton" tabindex="0" aria-label="위탁수하물 개수"><button tabindex="-1" aria-label="수하물 늘리기"><i></i></button><b></b><button tabindex="-1" aria-label="수하물 줄이기"><i></i></button></div>
+        <span>개</span>
+      </div>
+    </div>
     <div class="row"><button id="go">검색</button></div>
   </div>
   <div id="out"></div>
@@ -282,6 +320,61 @@ function renderDest() {
   while (box.children.length % 4) box.appendChild(document.createElement("span"));
 }
 
+// ── 위탁수하물 ── 일행이 가방을 나눠 부치는 셈으로 1인당 부담금을 더한다.
+const bag = { on: false, people: 1, bags: 1 }, MAX_PEOPLE = 9;
+function bagParams(p) {
+  p.delete("people"); p.delete("bags");
+  if (bag.on) { p.set("people", bag.people); p.set("bags", bag.bags); }
+  return p;
+}
+function showBagPop(open) {
+  $("#bag-pop").hidden = !open;
+  $("#bag-sum").setAttribute("aria-expanded", open);
+}
+function renderBag() {
+  $("#bag-sum").hidden = !bag.on;
+  $("#bag-sum").textContent = `${bag.people}명 중 ${bag.bags}개`;
+  for (const el of document.querySelectorAll(".num")) {
+    const v = bag[el.dataset.k], max = el.dataset.k === "people" ? MAX_PEOPLE : bag.people;
+    const [up, down] = el.querySelectorAll("button");
+    el.querySelector("b").textContent = v;
+    up.disabled = v >= max; down.disabled = v <= 1;
+    el.setAttribute("aria-valuenow", v); el.setAttribute("aria-valuemin", 1); el.setAttribute("aria-valuemax", max);
+  }
+}
+// 이미 찾은 결과가 있으면 같은 조건에 수하물만 바꿔 다시 찾는다. 화살표를 연달아 눌러도 한 번만.
+let bagTimer = 0;
+function bagChanged() {
+  renderBag();
+  clearTimeout(bagTimer);
+  if (asked) bagTimer = setTimeout(() => search({ ...asked, params: bagParams(new URLSearchParams(asked.params)) }), 350);
+}
+function stepBag(key, by) {
+  const max = key === "people" ? MAX_PEOPLE : bag.people, v = Math.min(max, Math.max(1, bag[key] + by));
+  if (v === bag[key]) return;
+  bag[key] = v;
+  bag.bags = Math.min(bag.bags, bag.people);
+  bagChanged();
+}
+$("#bag-on").onchange = (e) => { bag.on = e.target.checked; showBagPop(bag.on); bagChanged(); };
+$("#bag-sum").onclick = () => showBagPop($("#bag-pop").hidden);
+document.querySelectorAll(".num").forEach((el) => {
+  const [up, down] = el.querySelectorAll("button");
+  up.onclick = () => stepBag(el.dataset.k, 1);
+  down.onclick = () => stepBag(el.dataset.k, -1);
+  el.onkeydown = (e) => {
+    const by = { ArrowUp: 1, ArrowDown: -1 }[e.key];
+    if (by) { e.preventDefault(); stepBag(el.dataset.k, by); }
+  };
+});
+document.addEventListener("pointerdown", (e) => { if (!e.target.closest("#bag-row")) showBagPop(false); });
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || $("#bag-pop").hidden) return;
+  showBagPop(false); $("#bag-sum").focus();
+});
+$("#bag-on").checked = false; // 새로고침 때 브라우저가 되살린 체크를 지운다
+renderBag();
+
 fetch("/api/airports").then((r) => r.json()).then((j) => {
   for (const a of j.airports) {
     if (!a.price_count) continue;
@@ -301,9 +394,11 @@ const won = (n) => n.toLocaleString("ko-KR") + "원";
 const nights = (n) => n ? `${n}박 ${n + 1}일` : "당일";
 const iso = (y, m, d) => `${y}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 const PAGE = 20;
+let asked = null; // 마지막으로 찾은 조건 { params, soon, multi, dest }
+let searchId = 0;
 let result = null; // { all, rows, trips, params, carriers, at, soon }
 
-$("#go").onclick = async () => {
+$("#go").onclick = () => {
   if (!KR.length) return;
   const multi = state.trip === "multi", dest = [...state.dest].flatMap((c) => CITY.get(c));
   const p = new URLSearchParams({
@@ -322,32 +417,39 @@ $("#go").onclick = async () => {
     if ($("#d-from").value) p.set("date_from", $("#d-from").value);
     if ($("#d-to").value) p.set("date_to", $("#d-to").value);
   }
-  const soon = state.when === "soon";
-  const out = $("#out");
+  clearTimeout(bagTimer);
+  // 목적지를 골랐을 때만, 다른 도시로 드나들고 기차를 타는 편이 싼 일정을 뒤이어 찾는다.
+  search({ params: bagParams(p), soon: state.when === "soon", multi, dest: state.dest.size ? dest : null });
+};
+
+async function search(query) {
+  asked = query;
+  const id = ++searchId, out = $("#out");
   out.innerHTML = '<div class="panel msg">찾는 중…</div>';
   $("#go").disabled = true;
   try {
-    const r = await fetch("/api/lowest?" + p);
+    const r = await fetch("/api/lowest?" + query.params);
     const j = await r.json();
+    if (id !== searchId) return;
     if (!r.ok) throw new Error(j.detail ? JSON.stringify(j.detail) : r.status);
     const rows = j.destinations.flatMap((d) => d.journeys);
     if (!rows.length) {
       out.innerHTML = '<div class="panel msg">조건에 맞는 가격이 없습니다.</div>'; return;
     }
     tapped.length = 0;
-    result = { all: rows, rows, soon, multi, noRail: j.no_rail, rate: j.rate, params: p, trips: j.trips, carriers: j.carrier_names, at: j.latest_observed_at };
+    result = { ...query, all: rows, rows, noRail: j.no_rail, rate: j.rate, bagNotes: j.bag_notes, trips: j.trips, carriers: j.carrier_names, at: j.latest_observed_at };
     sortRows(rows);
     out.innerHTML = '<div class="panel" id="cal"></div><div id="cities" style="margin-top:12px"></div>';
     renderCalendar();
     renderCities();
-    // 목적지를 골랐을 때만, 다른 도시로 드나들고 기차를 타는 편이 싼 일정을 뒤이어 찾는다.
-    if (state.dest.size) { result.dest = dest; loadOther(); }
+    loadOther();
   } catch (e) {
+    if (id !== searchId) return;
     out.innerHTML = `<div class="panel msg">실패: ${String(e.message || e).replace(/</g, "&lt;")}</div>`;
-  } finally { $("#go").disabled = false; }
-};
+  } finally { if (id === searchId) $("#go").disabled = false; }
+}
 
-// 다구간은 철도비까지 더한 예상가로 비교한다.
+// 다구간은 철도비까지, 수하물을 켰으면 1인당 부담금까지 더한 예상가로 비교한다.
 const cost = (x) => x.estimate_amount ?? x.total_amount;
 const wonAbout = (n) => won(Math.round(n / 100) * 100); // 어림값이라 100원 단위로만 보인다
 const wonEst = (n) => (result.multi ? wonAbout : won)(n);
@@ -414,11 +516,13 @@ function item(x, title) {
   const tie = same.length ? `<span class="s">복귀 ${same.slice(0, 3).map(fmt).join(", ")}${same.length > 3 ? ` 외 ${same.length - 3}일` : ""}도 같은 가격</span>` : "";
   const path = x.route.length > 3 ? `${x.route[0]}→${x.route[1]}, ${x.route.at(-2)}→${x.route.at(-1)}` : x.route.join("→");
   const route = `<span class="s">${path}</span>`;
-  const legs = x.rail || result.multi ? `<span class="s">가는 편 ${won(x.amounts[0])} + 오는 편 ${won(x.amounts[1])}</span>` : "";
-  const price = `<span class="p">${won(x.total_amount)}</span>`;
+  const split = x.rail || result.multi || x.bag_amount;
+  const legs = split ? `<span class="s">가는 편 ${won(x.amounts[0])} + 오는 편 ${won(x.amounts[1])}${x.bag_amount ? ` + 수하물 ${won(x.bag_amount)}` : ""}</span>` : "";
+  const bagPart = x.bag_amount === undefined ? "" : ` <span class="bp">(<svg role="img" aria-label="위탁수하물"><use href="#bag"/></svg>${x.bag_amount ? won(x.bag_amount) : "포함"})</span>`;
+  const price = `<span class="p">${won(x.total_amount + (x.bag_amount || 0))}${bagPart}</span>`;
   const sum = x.rail ? `<span class="sum">${price}<span>+</span><span class="rail"><svg role="img" aria-label="${x.rail.kind}"><use href="#rail-${x.rail.kind === "신칸센" ? "fast" : "local"}"/></svg>약 ${won(x.rail.amount)} / ${hours(x.rail.minutes)}</span></span>
     <span class="est">= ${wonAbout(x.estimate_amount)}</span>` : "";
-  const was = x.yesterday_amount ? `<span class="y${sum ? " full" : ""}">어제 ${sum ? "항공권 " : ""}${won(x.yesterday_amount)}</span>` : "";
+  const was = x.yesterday_amount ? `<span class="y${sum ? " full" : ""}">어제 ${sum || x.bag_amount ? "항공권 " : ""}${won(x.yesterday_amount)}</span>` : "";
   const save = x.saving_amount ? `<span class="save">같은 날 직행 ${won(x.direct_amount)}보다 약 ${wonAbout(x.saving_amount)} 쌈</span>` : "";
   return `<div class="it"><span${sum ? ' style="grid-column:1/-1"' : ""}>${title ? `<b>${title}</b> ${route}` : when}</span>${sum ? "" : price}
     <span class="s${was && !sum ? " half" : ""}">${title ? `${when} · ${info}` : `${info} · ${path}`}</span>${sum ? "" : was}${legs}${tie}${sum}${was && sum ? was : ""}${save}</div>`;
@@ -433,6 +537,13 @@ function place(x) {
 function railNote() {
   const cut = result.noRail.map((c) => NAMES[c] || c).join(", "), { krw_per_jpy: k, day } = result.rate;
   return `순서와 달력은 철도비를 더한 예상가 기준. 철도비는 중심역 사이 정가(지정석, 평상시)를 100엔=${Math.round(k * 100)}원(${fmt(day)})으로 바꾼 어림값이고 공항에서 시내까지는 별도입니다.${cut ? ` 철도로 못 가는 ${cut}은(는) 왕복만.` : ""}`;
+}
+
+function bagNote() {
+  const { kg, unofficial } = result.bagNotes, by = new Map(), q = result.params;
+  for (const [name, n] of Object.entries(kg)) by.set(n, [...(by.get(n) || []), name]);
+  const [most, ...others] = [...by].sort((a, b) => b[1].length - a[1].length);
+  return `괄호는 ${q.get("people")}명이 위탁수하물 ${q.get("bags")}개를 나눠 낸 1인당 왕복 부담금이고 가격에 들어 있습니다. 온라인 사전구매 요금으로 어림했고 공항에서는 더 비쌉니다. 1개는 ${others.map(([n, names]) => `${names.join("·")} ${n}kg`).join(", ")}, 나머지 ${most[0]}kg.${unofficial.length ? ` ${unofficial.join("·")} 요금은 공식 페이지에서 확인하지 못했습니다.` : ""}`;
 }
 
 // 첫 일정만 보이고 나머지는 접어 두는 묶음.
@@ -487,7 +598,7 @@ function renderCities(limit = 30) {
     box.append(b);
   }
   const at = result.at ? new Date(result.at).toLocaleString("ko-KR", { timeZone: "Asia/Seoul", month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : "-";
-  box.insertAdjacentHTML("beforeend", `<div class="foot" style="border:0">${result.rows === result.all ? (result.multi ? `도시 조합마다 ${result.soon ? "빠른" : "싼"} 출발일 20개까지. 다른 날은 달력에서 고르세요. ` : "출발일마다 가장 싼 일정 1건. ") : ""}왕복 달력 가격의 합(추정).${result.multi ? ` ${railNote()} 예매는 항공사 다구간 검색에서 확인하세요.` : ""} 최근 수집 ${at}</div>`);
+  box.insertAdjacentHTML("beforeend", `<div class="foot" style="border:0">${result.rows === result.all ? (result.multi ? `도시 조합마다 ${result.soon ? "빠른" : "싼"} 출발일 20개까지. 다른 날은 달력에서 고르세요. ` : "출발일마다 가장 싼 일정 1건. ") : ""}왕복 달력 가격의 합(추정).${result.multi ? ` ${railNote()} 예매는 항공사 다구간 검색에서 확인하세요.` : ""}${result.bagNotes ? ` ${bagNote()}` : ""} 최근 수집 ${at}</div>`);
   placeOther();
 }
 
@@ -597,7 +708,7 @@ async function loadHistory(x, box) {
     const low = Math.min(...priced.map((d) => d.amount)), over = x.total_amount - low;
     const span = (new Date(days.at(-1).day) - new Date(days[0].day)) / 864e5 + 1;
     const since = span >= j.window_days - 1 ? "최근 2주" : `${fmt(days[0].day)}부터`;
-    html = `<div><span>${since} ${x.rail ? "항공권 " : ""}최저 ${won(low)} · ${over > 0 ? `지금은 ${won(over)} 비쌈` : "지금이 최저"}</span><span class="read"></span></div>${chart(days, box.parentElement.clientWidth - 24)}`;
+    html = `<div><span>${since} ${x.rail || x.bag_amount ? "항공권 " : ""}최저 ${won(low)} · ${over > 0 ? `지금은 ${won(over)} 비쌈` : "지금이 최저"}</span><span class="read"></span></div>${chart(days, box.parentElement.clientWidth - 24)}`;
   }
   if (o) {
     const who = `${o.carrier ? result.carriers[o.carrier] : "전체 항공사"} 왕복, 출발 ${o.days_from}일${o.days_to > 999 ? " 이상" : `~${o.days_to}일`} 전 기준. 1만원 넘게 움직여야 비싸짐·싸짐으로 침`;
