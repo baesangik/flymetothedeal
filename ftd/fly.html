@@ -267,7 +267,7 @@ function renderDest() {
 fetch("/api/airports").then((r) => r.json()).then((j) => {
   for (const a of j.airports) {
     if (!a.price_count) continue;
-    NAMES[a.iata] = (a.name || a.iata).split("/")[0];
+    NAMES[a.iata] = a.city || a.iata; // 공항은 구분하지 않고 도시 이름만 쓴다
     if (a.country === "KR" && !NO_HOME.includes(a.iata)) KR.push(a.iata);
     if (a.country === "JP") JP.push(a.iata);
   }

@@ -381,6 +381,7 @@ def test_airports_come_from_database(web_client):
         ("KIX", "오사카/간사이"),
         ("ICN", "서울/인천"),
     ]
+    assert [row["city"] for row in airports] == ["오사카", "서울"]
     assert all(row["price_count"] > 0 for row in airports)
     assert response.json()["routes"] == [
         {"origin": "ICN", "destination": "KIX"},
@@ -471,6 +472,18 @@ def test_airports_report_collected_carriers(web_client):
     assert web_client.get("/api/airports").json()["carriers"] == [
         {"carrier": "LJ", "carrier_name": "진에어", "price_count": 360}
     ]
+
+
+@pytest.mark.parametrize("fixture, names", [
+    ("jinair_layers_20261220.json", ["도쿄/나리타"]),
+    ("airbusan_cities_20261226.json", ["도쿄(나리타)", "도쿄(하네다)", "삿포로(신치토세)"]),
+    ("peach_routes_20261224.json", ["도쿄 (나리타)", "도쿄 (하네다)", "삿포로 (신치토세)"]),
+])
+def test_city_name_drops_the_airport_in_every_carrier_notation(fixture, names):
+    """항공사마다 표기가 달라 2026-12-26에 도쿄가 두 도시로 갈라졌다."""
+    text = (RAW / fixture).read_text(encoding="utf-8")
+    assert all(name in text for name in names)
+    assert {web.city_name(name) for name in names} <= {"도쿄", "삿포로"}
 
 
 def test_itinerary_combines_a_round_trip_cheapest_first(web_client):

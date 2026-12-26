@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -123,6 +124,15 @@ def _airport(row: sqlite3.Row | None, fallback: str) -> dict[str, Any]:
         "region": row["region"],
         "tz": row["tz"],
     }
+
+
+def city_name(name: str | None) -> str | None:
+    """공항 이름에서 도시만 남긴다. 최저가탐색 화면은 공항을 구분하지 않는다.
+
+    이름은 마지막에 수집한 항공사의 표기로 바뀌므로 `도쿄/나리타`, `도쿄(나리타)`,
+    `도쿄 (나리타)`를 모두 받는다.
+    """
+    return re.split(r"[/(（]", name)[0].strip() or name if name else None
 
 
 def _observation(row: sqlite3.Row) -> dict[str, Any]:
@@ -490,7 +500,8 @@ def create_app(db_path: Path | str = db.DEFAULT_DB) -> FastAPI:
             raise HTTPException(status_code=503, detail=f"가격 DB를 읽을 수 없습니다: {exc}") from exc
         return {
             "airports": [
-                {**_airport(row, row["iata"]), "price_count": row["price_count"]}
+                {**(airport := _airport(row, row["iata"])),
+                 "city": city_name(airport["name"]), "price_count": row["price_count"]}
                 for row in rows
             ],
             "routes": [
