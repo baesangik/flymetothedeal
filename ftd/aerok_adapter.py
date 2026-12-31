@@ -11,6 +11,8 @@
 * 기준일 앞뒤로 약 30일까지만 준다. 더 길게 물으면 말없이 잘리므로 30일씩 묻는다.
 * 기간 안에서도 파는 편이 있는 구간의 날짜만 이어서 온다. 구간 밖 날짜는 행을 만들지
   않는다.
+* 판매가 끝나가는 구간에는 기간보다 앞선 지난 날짜가 ``-1.0``으로 뒤에 섞여 온다
+  (2026-12-30~31 오비히로 응답). 이 행만 버리고, 가격이 실렸으면 중단한다.
 * 같은 날의 가격은 기준일을 바꿔도 같았다. 다만 오는 편은 편도로 물으면 값이 달라서
   방향별 구성가격인 ``RT_OUT``/``RT_IN``으로만 남긴다.
 * ``-1.0``은 운항이 없는 날, ``-2.0``은 매진으로 보인다(요일 패턴으로 추정). 항공사가
@@ -175,7 +177,7 @@ class AeroKAdapter(ChromeAdapter):
     """에어로케이 한국 POS 한국발 일본 왕복 달력 수집기."""
 
     carrier = "RF"
-    parser_version = "aerok-calendar-1"
+    parser_version = "aerok-calendar-2"
 
     label = "에어로케이"
     booking_url = BOOKING_URL
@@ -324,7 +326,13 @@ class AeroKAdapter(ChromeAdapter):
             items = [items]   # 사이트도 하나짜리를 배열로 감싼다
         if not isinstance(items, list) or not items:
             raise ParseError(f"에어로케이 {label} 달력이 비었거나 배열이 아니다")
-        days = [_day(item["FlightDate"]) for item in items]
+        dated = [(_day(item["FlightDate"]), item) for item in items]
+        # 기간 앞의 지난 날짜는 운항 없음(-1.0)일 때만 버린다. 나머지는 아래 검사에 걸린다.
+        dated = [(day, item) for day, item in dated
+                 if day >= start or item["BestFare"] != "-1.0"]
+        if not dated:
+            raise ParseError(f"에어로케이 {label} 달력에 요청 기간의 날짜가 없다")
+        days = [day for day, _ in dated]
         if days != [days[0] + timedelta(days=i) for i in range(len(days))]:
             raise ParseError(f"에어로케이 {label} 달력 날짜가 이어지지 않는다")
         if days[0] < start or days[-1] > end:
@@ -332,7 +340,7 @@ class AeroKAdapter(ChromeAdapter):
                 f"에어로케이 {label} 달력 {days[0]}..{days[-1]}가 요청 {start}..{end} 밖이다"
             )
         rows = []
-        for day, item in zip(days, items):
+        for day, item in dated:
             amount, reason = _fare(item, f"{label} {day}")
             rows.append(PriceObs(
                 carrier=self.carrier, origin=origin, destination=destination,

@@ -116,6 +116,34 @@ def test_window_may_end_early_when_sales_end(adapter):
     assert max(r.travel_date for r in rows if r.trip_type == "RT_OUT") == "2027-04-02"
 
 
+def _past_days(edit=lambda rs: None) -> RawCapture:
+    """지난 날짜가 뒤에 섞여 온 2026-12-31 실제 응답."""
+    payload = json.loads((RAW / "aerok_cjjobo_rt_20270401_pastdays.json").read_text())
+    edit(payload["AirAvailabilityRS"])
+    return _capture("OBO", base="2027-04-01", body=json.dumps(payload).encode())
+
+
+def test_past_days_without_flights_are_dropped(adapter):
+    cap = _past_days()
+    start, end = date(2027, 3, 2), date(2027, 5, 1)
+    items = json.loads(cap.body)["AirAvailabilityRS"]["arrivalBestFareInfo"]
+    rows = adapter._leg_rows(cap, items, "OBO", "CJJ", "RT_IN", start, end)
+    assert len(items) == 7
+    assert [r.travel_date for r in rows] == ["2027-03-02", "2027-03-03"]
+    with pytest.raises(NoFareError):   # 이 응답에는 가격이 있는 날이 없다
+        adapter.parse(cap)
+
+
+@pytest.mark.parametrize("change", [
+    {"BestFare": "100000.0", "Currency": "KRW"},   # 지난 날짜에 가격이 있다
+    {"BestFare": "-2.0"},
+    {"FlightDate": "05-MAR-2027"},                 # 기간 안에서 날짜가 끊긴다
+])
+def test_other_broken_days_still_stop(adapter, change):
+    with pytest.raises(ParseError):
+        adapter.parse(_past_days(lambda rs: rs["arrivalBestFareInfo"][-1].update(change)))
+
+
 def test_flight_not_found_is_no_fare_not_no_service(adapter):
     with pytest.raises(NoFareError):
         adapter.parse(_capture("IBR", body=NOT_FOUND, status=400))
